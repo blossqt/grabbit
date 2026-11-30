@@ -467,6 +467,7 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 QMessageBox.warning(self, APP_NAME, f'Could not read the torrent metadata: {exc}')
                 continue
+            self._settle()
             dialog = TorrentFilesDialog(meta, None, task.save_dir or self.settings.download_dir,
                                         self.settings.recent_dirs, parent=self)
             if dialog.exec() == QDialog.Accepted:
@@ -478,24 +479,39 @@ class MainWindow(QMainWindow):
                 self.engine.pause([task_id])
 
     # ----------------------------------------------------------- user actions
+    def _settle(self):
+        """Before a window opens over this one: whatever was just hidden or changed in it is gone
+        from the screen now, not when the new window's event loop first gets round to it. Else
+        the old frame (the clipboard banner and its link, say) stays up while the new window is
+        made, is what the new window's opening glass is taken from, and shows again for a moment
+        as it closes."""
+        QApplication.sendPostedEvents(None, QEvent.LayoutRequest)
+        self.repaint()
+
+    def _covered_by_add(self) -> None:
+        """The add window takes up the clipboard banner's link, so the banner goes first."""
+        self.banner.hide()
+        self._settle()
+
     def open_add_dialog(self, text: str = ''):
         clipboard_text = ''
         if not text:
             clipboard = QGuiApplication.clipboard().text()
             if extract_links(clipboard or ''):
                 clipboard_text = clipboard.strip()
+        self._covered_by_add()
         dialog = AddDialog(self.settings, self, text or clipboard_text)
         if dialog.exec() == QDialog.Accepted:
             self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
             self.settings.remember_dir(dialog.save_dir)
             self.settings.save()
-        self.banner.hide()
 
     def open_torrent_file(self):
         paths, _ = QFileDialog.getOpenFileNames(self, 'Open torrent files', self.settings.download_dir,
                                                 'Torrents (*.torrent);;All files (*)')
         if not paths:
             return
+        self._covered_by_add()
         dialog = AddDialog(self.settings, self)
         for path in paths:
             dialog.add_torrent_file(path)
@@ -579,6 +595,7 @@ class MainWindow(QMainWindow):
                 open_path(task.save_dir)
 
     def open_settings(self):
+        self._settle()
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec() != QDialog.Accepted:
             return
@@ -1014,7 +1031,6 @@ class MainWindow(QMainWindow):
             self.tray.notify(APP_NAME, 'Copied link. Click to download it.', 4000)
 
     def _banner_accept(self):
-        self.banner.hide()
         self.open_add_dialog('\n'.join(getattr(self, '_banner_links', [])))
 
     def dragEnterEvent(self, event):
@@ -1034,6 +1050,7 @@ class MainWindow(QMainWindow):
         if mime.hasText():
             links.extend(extract_links(mime.text()))
         if torrents:
+            self._covered_by_add()
             dialog = AddDialog(self.settings, self)
             for path in torrents:
                 dialog.add_torrent_file(path)
@@ -1055,6 +1072,7 @@ class MainWindow(QMainWindow):
         others = [link for link in links if link not in magnets and link not in torrents]
         self._restore_window()
         if torrents:
+            self._covered_by_add()
             dialog = AddDialog(self.settings, self)
             for path in torrents:
                 dialog.add_torrent_file(path)
