@@ -116,9 +116,7 @@ def public_class(name):
                            TYPE_CLASS_TEXT=1, TYPE_TEXT_VARIATION_URI=16, CENTER_VERTICAL=16)
 
 
-class LinkBoxTests(TearDown):
-    """The field is Android's and floats above everything Kivy draws."""
-
+class LinkBoxSetUp(TearDown):
     def setUp(self):
         activity = Anything(getResources=lambda: Anything(getIdentifier=lambda *a: 0))
         pieces = (lambda f: f, object, lambda name: Anything(mActivity=activity, getSurface=lambda: None),
@@ -135,6 +133,10 @@ class LinkBoxTests(TearDown):
         self.addCleanup(lambda: Window.funbind('children', self.box.native._follow_cover))
         self.view = self.box.native.view
         self.box.text = URL
+
+
+class LinkBoxTests(LinkBoxSetUp):
+    """The field is Android's and floats above everything Kivy draws."""
 
     def test_words_drawn_first_and_the_field_goes_with_the_frame(self):
         Page().open()
@@ -189,6 +191,79 @@ class LinkBoxTests(TearDown):
         self.box.native.view = self.view
         self.box.native.follow()
         self.assertTrue(self.box._copied)
+
+
+class Choreographer:
+    """Android's frame clock: the callbacks wait until a test says the frame has begun."""
+
+    def __init__(self):
+        self.waiting = []
+
+    def getInstance(self):
+        return self
+
+    def postFrameCallback(self, callback):
+        self.waiting.append(callback)
+
+    def frame(self):
+        waiting, self.waiting = self.waiting, []
+        for callback in waiting:
+            callback.doFrame(0)
+
+
+class HandoverTests(LinkBoxSetUp):
+    """With Android's frame clock, Kivy's copy goes when the field is drawn, not a set time
+    after; and what hiding the field needs is read as it is made, not at the first Download."""
+
+    def setUp(self):
+        self.clock = Choreographer()
+        self.asked = []
+        plain = public_class
+
+        def classes(name):
+            if name == 'android.view.Choreographer':
+                return self.clock
+            if name == 'android.view.inputmethod.InputMethodManager':
+                self.asked.append(name)
+            return plain(name)
+        with mock.patch(f'{__name__}.public_class', classes):
+            super().setUp()
+
+    def test_hiding_needs_nothing_read_then(self):
+        self.assertEqual(self.asked, ['android.view.inputmethod.InputMethodManager'], 'read once, as it was made')
+        self.assertIsNotNone(self.box.native._keyboards)
+        Page().open()
+        frames(count=1)
+        self.assertEqual(self.view.visibility, linkbox.GONE)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_copy_goes_once_android_draws_the_field(self):
+        page = Page()
+        page.open()
+        landed(page)
+        page.dismiss()
+        gone(page)
+        self.assertEqual(self.view.visibility, linkbox.VISIBLE)
+        time.sleep(linkbox.HANDOVER + 0.02)
+        frames(count=2)
+        self.assertTrue(self.box._copied, 'Android has not drawn a frame yet')
+        self.clock.frame()
+        frames(count=2)
+        self.assertFalse(self.box._copied)
+
+    def test_a_frame_from_an_earlier_handover_leaves_the_copy(self):
+        page = Page()
+        page.open()
+        landed(page)
+        page.dismiss()
+        gone(page)
+        again = Page()
+        again.open()
+        frames(count=1)
+        self.clock.frame()          # the frame the first handover waited for
+        frames(count=2)
+        self.assertTrue(self.box._copied)
+        self.assertEqual(self.view.visibility, linkbox.GONE)
 
 
 class EntranceTests(TearDown):
