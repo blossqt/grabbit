@@ -42,8 +42,11 @@ VISIBLE, GONE = 0, 8
 # Either side of the words in the box.
 SIDE = dp(20)
 # How long Kivy's copy of the words stays once Android has been told to show
-# the field: until the field has been drawn, a frame or two behind.
+# the field, where Android cannot say when it has drawn it (no Choreographer).
 HANDOVER = 0.07
+# The longest Kivy's copy waits for Android to say it has drawn the field: an
+# app put away meanwhile draws nothing.
+HANDOVER_MOST = 0.5
 
 
 def _android():
@@ -172,8 +175,15 @@ class _NativeField:
         self._making = False
         self._placed = None
         self._copy_going = None         # the end of the handover to the field
+        self._handback = 0              # which handover to the field is the current one
         self._ui = run_on_ui_thread
         self._autoclass = autoclass
+        # Read once, on Android's thread, as soon as the field is made: read the
+        # first time the keyboard is put away, pyjnius takes most of a second over
+        # them on a phone, and the field stays over the page opening meanwhile.
+        self._keyboards = None          # InputMethodManager
+        self._sdl = None                # the view Kivy draws on
+        self._choreographer = None      # Android's frame clock, for the handover
 
         class Watcher(PythonJavaClass):
             __javainterfaces__ = ['android/text/TextWatcher']
@@ -221,8 +231,21 @@ class _NativeField:
                     surface.dispatchKeyEvent(event)
                 return True
 
+        class Drawn(PythonJavaClass):
+            __javainterfaces__ = ['android/view/Choreographer$FrameCallback']
+
+            @java_method('(J)V')
+            def doFrame(self, nanos):
+                # Called as Android's frame begins, before its views are drawn:
+                # the field shown just before is drawn in this frame, so Kivy
+                # draws its next frame without its copy.
+                token = field._handing
+                Clock.schedule_once(lambda _: field._drop_copy(token))
+
         # Held here: a listener Java still calls must not be collected.
         self._watcher, self._actions, self._keys = Watcher(), Actions(), Keys()
+        self._drawn = Drawn()
+        self._handing = 0
         # In the frame the layout changes, so the field is told as Kivy draws it.
         self._place_later = Clock.create_trigger(lambda _: self._place(), -1)
         box.bind(pos=self._place_later, size=self._place_later)
@@ -271,7 +294,31 @@ class _NativeField:
                 self.view = edit
             except Exception:
                 log.exception('could not make the link box')
+
+        @self._ui
+        def prepare():
+            """After the field is up: what hiding and showing it will need."""
+            from jnius import cast
+            try:
+                self._choreographer = public_class('android.view.Choreographer').getInstance()
+            except Exception:
+                log.exception('no frame clock for the link box')
+            try:
+                # Their public side only, as public_class reads them; pyjnius then
+                # wraps what getSurface and cast return with these.
+                public_class('org.libsdl.app.SDLSurface')
+                self._sdl = autoclass('org.kivy.android.PythonActivity').getSurface()
+            except Exception:
+                log.exception('could not find the surface Kivy draws on')
+            try:
+                manager = public_class('android.view.inputmethod.InputMethodManager')
+                service = autoclass('org.kivy.android.PythonActivity').mActivity \
+                    .getSystemService('input_method')
+                self._keyboards = cast(manager, service)
+            except Exception:
+                log.exception('could not reach the keyboard service')
         make()
+        prepare()
 
     def _params(self):
         """Where the box is, in the content frame's pixels: Kivy measures
@@ -326,12 +373,19 @@ class _NativeField:
         if view is None or covered == (not self.visible):
             return
         self.visible = not covered
+        self._handback += 1             # a handover still under way is over
         if self._copy_going is not None:
             self._copy_going.cancel()
             self._copy_going = None
         if not covered:
-            self._show_field(view, True)
-            self._copy_going = Clock.schedule_once(lambda _: self.box.drop_copy(), HANDOVER)
+            token = self._handback
+            self._show_field(view, True, token)
+            # Kivy's copy goes when Android has drawn the field, not a set time
+            # after: sooner, both show for a moment, one never quite on the
+            # other; later, the box is empty for a moment.
+            self._copy_going = Clock.schedule_once(
+                lambda _: self._drop_copy(token),
+                HANDOVER if self._choreographer is None else HANDOVER_MOST)
             return
         try:
             scrolled = view.getScrollX()
@@ -345,17 +399,34 @@ class _NativeField:
                 self._show_field(view, False)
         Window.bind(on_flip=drawn)
 
-    def _show_field(self, view, shown: bool):
+    def _show_field(self, view, shown: bool, token: int = 0):
         @self._ui
         def show():
             view.setVisibility(VISIBLE if shown else GONE)
             if not shown:
                 # Hidden first, so the focus it gives up cannot land back on it.
                 self._drop_keyboard(view)
+            elif self._choreographer is not None:
+                self._handing = token
+                try:
+                    self._choreographer.postFrameCallback(self._drawn)
+                except Exception:
+                    log.exception('could not wait for the link box to be drawn')
         show()
+
+    def _drop_copy(self, token: int):
+        """Kivy's copy goes, if this handover to the field is still the current one."""
+        if token != self._handback or not self.visible:
+            return
+        if self._copy_going is not None:
+            self._copy_going.cancel()
+            self._copy_going = None
+        self.box.drop_copy()
 
     def _surface(self):
         """The view SDL draws Kivy on, which should hold focus by default."""
+        if self._sdl is not None:
+            return self._sdl
         try:
             return self._autoclass('org.kivy.android.PythonActivity').getSurface()
         except Exception:
@@ -364,11 +435,13 @@ class _NativeField:
     def _drop_keyboard(self, view):
         """On Android's thread: no keyboard, and focus back with Kivy."""
         try:
-            from jnius import cast
-            service = self._autoclass('org.kivy.android.PythonActivity').mActivity \
-                .getSystemService('input_method')
-            cast('android.view.inputmethod.InputMethodManager', service) \
-                .hideSoftInputFromWindow(view.getWindowToken(), 0)
+            keyboards = self._keyboards
+            if keyboards is None:
+                from jnius import cast
+                service = self._autoclass('org.kivy.android.PythonActivity').mActivity \
+                    .getSystemService('input_method')
+                keyboards = cast('android.view.inputmethod.InputMethodManager', service)
+            keyboards.hideSoftInputFromWindow(view.getWindowToken(), 0)
             view.clearFocus()
             surface = self._surface()
             if surface is not None:
