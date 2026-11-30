@@ -626,6 +626,7 @@ class AddDialog(QDialog):
                                       'https://www.instagram.com/p/…\nmagnet:?xt=urn:btih:…\n'
                                       'or a link to any file or .torrent')
         self.input.textChanged.connect(self._schedule_analysis)
+        self.input.document().contentsChange.connect(self._typed)
         layout.addWidget(self.input, 1)
 
         self.scroll = QScrollArea()
@@ -672,10 +673,20 @@ class AddDialog(QDialog):
 
         if text:
             self.input.setPlainText(text)
+            self._analyze_now()         # it opens as it will look, not as a box that jumps half a second in
 
     # ------------------------------------------------------------- analysis
     def _schedule_analysis(self):
         self._timer.start()
+
+    def _typed(self, _position: int, _removed: int, added: int) -> None:
+        """A link pasted or dropped in is looked at straight away; only typing waits for a pause."""
+        if added > 1:
+            QTimer.singleShot(0, self, self._analyze_now)
+
+    def _analyze_now(self) -> None:
+        self._timer.stop()
+        self._analyze_new_links()
 
     def _analyze_new_links(self):
         links = extract_links(self.input.toPlainText())
@@ -703,16 +714,26 @@ class AddDialog(QDialog):
         self._update_state()
 
     def _add_card(self, url: str, card: LinkCard):
-        old = self._cards.get(url)
-        if old is not None:
-            self.card_layout.removeWidget(old)
-            old.deleteLater()
-        self._cards[url] = card
-        card.removed.connect(lambda c=card: self._drop_card(c.url))
-        card.changed.connect(self._update_state)
-        self.card_layout.insertWidget(self.card_layout.count() - 1, card)
-        self._show_cards(True)
-        self._update_state()
+        # One frame from the old look to the new: a card taken out is hidden at once (not left
+        # on screen, link and all, until it is deleted), and nothing paints halfway through.
+        self.setUpdatesEnabled(False)
+        try:
+            old = self._cards.get(url)
+            index = self.card_layout.count() - 1
+            if old is not None:
+                index = self.card_layout.indexOf(old)       # the finished card takes its place
+                getattr(old, 'shutdown', lambda: None)()
+                old.hide()
+                self.card_layout.removeWidget(old)
+                old.deleteLater()
+            self._cards[url] = card
+            card.removed.connect(lambda c=card: self._drop_card(c.url))
+            card.changed.connect(self._update_state)
+            self.card_layout.insertWidget(index, card)
+            self._show_cards(True)
+            self._update_state()
+        finally:
+            self.setUpdatesEnabled(True)
 
     def _show_cards(self, shown: bool) -> None:
         """With cards, the box keeps four lines and the cards take the rest; without, the box does."""
@@ -721,13 +742,18 @@ class AddDialog(QDialog):
         self.layout().setStretchFactor(self.input, 0 if shown else 1)
 
     def _drop_card(self, url: str):
-        card = self._cards.pop(url, None)
-        if card is not None:
-            getattr(card, 'shutdown', lambda: None)()
-            self.card_layout.removeWidget(card)
-            card.deleteLater()
-        self._show_cards(bool(self._cards))
-        self._update_state()
+        self.setUpdatesEnabled(False)
+        try:
+            card = self._cards.pop(url, None)
+            if card is not None:
+                getattr(card, 'shutdown', lambda: None)()
+                card.hide()
+                self.card_layout.removeWidget(card)
+                card.deleteLater()
+            self._show_cards(bool(self._cards))
+            self._update_state()
+        finally:
+            self.setUpdatesEnabled(True)
 
     def _on_analyzed(self, url: str, analysis):
         if url not in self._cards:
