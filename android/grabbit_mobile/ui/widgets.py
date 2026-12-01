@@ -1,9 +1,12 @@
-"""Small pieces the rest of the interface is built from - Material 3's.
+"""Small pieces the rest of the interface is built from.
 
 Kivy draws nothing by itself, so a card, a chip, a switch and a progress bar
-all have to be described in canvas instructions. They are here, drawn to
-Material 3's measurements and in its colour roles (theme.py), so the screens
-read as layout rather than as drawing, and every screen gets the same ones.
+all have to be described in canvas instructions. They are here, laid out to
+Material 3's measurements for a thumb but drawn as Hanami draws its own
+(suitetheme.py on the desktop): panels with a hairline edge, buttons as
+rounded panes with a ring, the main one in the suite's pink, segmented
+choices as a raised pane on a sunk track, and switches with a wide white
+knob. Every screen gets the same ones.
 """
 
 import math
@@ -12,6 +15,7 @@ from kivy.animation import Animation
 from kivy.core.text import Label as CoreLabel
 from kivy.core.window import Window
 from kivy.graphics import Color, Ellipse, Line, Rectangle, RoundedRectangle, Triangle
+from kivy.graphics.texture import Texture
 from kivy.metrics import dp
 from kivy.properties import BooleanProperty, NumericProperty
 from kivy.uix.behaviors import ButtonBehavior
@@ -37,6 +41,33 @@ HAIRLINE = dp(0.5)
 BUTTON_MARGIN = dp(8)
 # Either side of the words of a button as wide as they are (a text button's is half).
 BUTTON_PADDING = dp(24)
+# A button's corners: Hanami's rounded pane, not Material's pill.
+BUTTON_RADIUS = dp(12)
+
+_faces = {}
+
+
+def face(stops) -> Texture:
+    """A fill running top to bottom through stops - colours, evenly apart,
+    the first at the top - to draw a rectangle with. Kept, as a few are
+    used everywhere."""
+    key = tuple(tuple(stop) for stop in stops)
+    texture = _faces.get(key)
+    if texture is None:
+        height = 32
+        pixels = bytearray()
+        for row in range(height):                 # bottom row first, as Kivy reads them
+            place = 1 - row / (height - 1)
+            spot = place * (len(stops) - 1)
+            low = min(int(spot), len(stops) - 2)
+            share = spot - low
+            pixels += bytes(round(255 * (a + (b - a) * share))
+                            for a, b in zip(stops[low], stops[low + 1]))
+        texture = Texture.create(size=(1, height), colorfmt='rgba')
+        texture.blit_buffer(bytes(pixels), colorfmt='rgba', bufferfmt='ubyte')
+        texture.wrap = 'clamp_to_edge'
+        _faces[key] = texture
+    return texture
 
 
 def text_width(text: str, font_size) -> float:
@@ -58,11 +89,12 @@ def recolor(label, color):
 
 # ------------------------------------------------------------------ cards
 class Card(BoxLayout):
-    """A Material card: a filled, rounded panel - outlined too, if given a
-    border. radius is in dp: one for every corner, or four (top left, top
-    right, bottom right, bottom left)."""
+    """Hanami's panel: a filled, rounded pane with a hairline edge (border,
+    PANEL_EDGE unless given; TRANSPARENT for none). radius is in dp: one for
+    every corner, or four (top left, top right, bottom right, bottom left)."""
 
-    def __init__(self, radius=theme.MEDIUM, fill=theme.SURFACE_CONTAINER, border=None, **kwargs):
+    def __init__(self, radius=theme.MEDIUM, fill=theme.SURFACE_CONTAINER, border=theme.PANEL_EDGE,
+                 **kwargs):
         super().__init__(**kwargs)
         self._corners = [dp(r) for r in _corners(radius)]
         self._radius = max(self._corners)
@@ -115,8 +147,9 @@ def top_bar(title: str, on_back, height=dp(64)):
     bar = BoxLayout(size_hint_y=None, height=height, spacing=dp(4), padding=[-dp(8), 0, 0, 0])
     back = IconButton('back', color=theme.ON_SURFACE, width=dp(48))
     back.bind(on_release=lambda *_: on_back())
-    name = Label(text=title, color=theme.ON_SURFACE, font_size=theme.TITLE_LARGE,
-                 halign='left', valign='middle', shorten=True, shorten_from='right')
+    name = Label(text=title, color=theme.ON_SURFACE, font_size=theme.PAGE_TITLE,
+                 font_name=theme.SERIF, halign='left', valign='middle', shorten=True,
+                 shorten_from='right')
     name.bind(size=lambda widget, value: setattr(widget, 'text_size', value))
     bar.add_widget(back)
     bar.add_widget(name)
@@ -124,8 +157,9 @@ def top_bar(title: str, on_back, height=dp(64)):
 
 
 # ------------------------------------------------------------------ chips
-TICK = dp(18)           # the tick on a chosen chip or segment
+TICK = dp(18)           # the tick on a chosen chip
 TICK_GAP = dp(8)
+SEGMENT_INSET = dp(3)   # how far a chosen segment's pane sits in from its track
 
 
 def _draw_tick(line, x, y, size):
@@ -134,8 +168,9 @@ def _draw_tick(line, x, y, size):
 
 
 class Chip(ButtonBehavior, Label):
-    """Material's filter chip: outlined while off; filled, with a tick in
-    front of its word, once on. As wide as its words."""
+    """A filter chip: a panel's blush with its edge while off; the suite's
+    pink, with a tick in front of its word, once on (Hanami's chosen look).
+    As wide as its words."""
 
     SIDE = dp(16)
 
@@ -147,9 +182,9 @@ class Chip(ButtonBehavior, Label):
         self.pos_hint = {'center_y': 0.5}
         self.selected = selected
         with self.canvas.before:
-            self._fill_color = Color(*theme.TRANSPARENT)
+            self._fill_color = Color(*theme.SURFACE_CONTAINER)
             self._rect = RoundedRectangle(radius=[dp(theme.SMALL)])
-            self._edge_color = Color(*theme.OUTLINE_VARIANT)
+            self._edge_color = Color(*theme.PANEL_EDGE)
             self._edge = Line(width=HAIRLINE)
         with self.canvas.after:
             self._tick_color = Color(*theme.TRANSPARENT)
@@ -175,16 +210,15 @@ class Chip(ButtonBehavior, Label):
     def _apply(self):
         on = self.selected
         self.padding = [2 * TICK_GAP + TICK if on else self.SIDE, 0, self.SIDE, 0]
-        blend(self._fill_color, theme.SECONDARY_CONTAINER if on else theme.TRANSPARENT, widget=self)
-        blend(self._edge_color, theme.TRANSPARENT if on else theme.OUTLINE_VARIANT, widget=self)
-        blend(self._tick_color, theme.ON_SECONDARY_CONTAINER if on else theme.TRANSPARENT,
-              widget=self)
-        recolor(self, theme.ON_SECONDARY_CONTAINER if on else theme.ON_SURFACE_VARIANT)
+        blend(self._fill_color, theme.ACCENT if on else theme.SURFACE_CONTAINER, widget=self)
+        blend(self._edge_color, theme.EDGE if on else theme.PANEL_EDGE, widget=self)
+        blend(self._tick_color, theme.ON_ACCENT if on else theme.TRANSPARENT, widget=self)
+        recolor(self, theme.ON_ACCENT if on else theme.ON_SURFACE_VARIANT)
 
 
 class Segment(ButtonBehavior, Label):
-    """One choice of a segmented button. The row it is in draws the outline
-    around them all, and says which of its corners are rounded."""
+    """One choice of a segmented row: the chosen one is a raised pane on the
+    row's track, as Hanami's are. The row says how rounded its corners are."""
 
     def __init__(self, text='', selected=False, **kwargs):
         super().__init__(text=text, halign='center', valign='middle', shorten=True, **kwargs)
@@ -192,33 +226,24 @@ class Segment(ButtonBehavior, Label):
         self.selected = selected
         self.corners = [0, 0, 0, 0]
         with self.canvas.before:
+            self._shadow_color = Color(*theme.TRANSPARENT)
+            self._shadow = RoundedRectangle(radius=self.corners)
             self._fill_color = Color(*theme.TRANSPARENT)
             self._rect = RoundedRectangle(radius=self.corners)
-        with self.canvas.after:
-            self._tick_color = Color(*theme.TRANSPARENT)
-            self._tick = Line(width=STROKE, joint='round', cap='round')
         self.bind(pos=self._redraw, size=self._redraw)
         self._apply()
         self.ripple = ripple(self, radius=lambda: self.corners, color=lambda: self.color)
 
-    def _ticked(self) -> bool:
-        """Chosen, and with room for the tick beside its word."""
-        return self.selected and (text_width(self.text, self.font_size) + TICK + TICK_GAP
-                                  + 2 * BUTTON_MARGIN <= self.width)
-
     def _redraw(self, *_):
-        self._rect.pos = self.pos
-        self._rect.size = self.size
+        inset = SEGMENT_INSET
+        self._rect.pos = (self.x + inset, self.y + inset)
+        self._rect.size = (max(0, self.width - 2 * inset), max(0, self.height - 2 * inset))
         self._rect.radius = self.corners
-        # The word and the tick in front of it, centred together.
-        ticked = self._ticked()
-        words = text_width(self.text, self.font_size)
-        self.padding = [TICK + TICK_GAP if ticked else 0, 0, 0, 0]
+        # A soft line under the raised pane, as the desktop's has.
+        self._shadow.pos = (self._rect.pos[0], self._rect.pos[1] - dp(1))
+        self._shadow.size = self._rect.size
+        self._shadow.radius = self.corners
         self.text_size = (max(0, self.width - 2 * BUTTON_MARGIN), self.height)
-        start = self.center_x - (words + TICK + TICK_GAP) / 2
-        _draw_tick(self._tick, start, self.center_y - TICK / 2, TICK)
-        blend(self._tick_color, theme.ON_SECONDARY_CONTAINER if ticked else theme.TRANSPARENT,
-              widget=self)
 
     def set_selected(self, selected: bool):
         if selected != self.selected:
@@ -227,8 +252,10 @@ class Segment(ButtonBehavior, Label):
 
     def _apply(self):
         on = self.selected
-        blend(self._fill_color, theme.SECONDARY_CONTAINER if on else theme.TRANSPARENT, widget=self)
-        recolor(self, theme.ON_SECONDARY_CONTAINER if on else theme.ON_SURFACE)
+        blend(self._fill_color, theme.THUMB if on else theme.TRANSPARENT, widget=self)
+        blend(self._shadow_color, (0, 0, 0, 0.10 if not theme.DARK else 0.25) if on
+              else theme.TRANSPARENT, widget=self)
+        recolor(self, theme.ON_SURFACE if on else theme.ON_SURFACE_VARIANT)
         self._redraw()
 
 
@@ -254,30 +281,21 @@ class Choices:
 
 
 class SegmentedRow(Choices, BoxLayout):
-    """Material's segmented button: a few choices sharing one outlined pill,
-    the chosen one filled - Video, Audio, GIF, Image; Off and On."""
+    """Hanami's segmented choice: a few choices on one sunk, rounded track,
+    the chosen one a raised pane on it - Video, Audio, GIF, Image; Off and On."""
 
     def __init__(self, options, chosen, on_choose, **kwargs):
         super().__init__(size_hint_y=None, height=dp(40), **kwargs)
+        with self.canvas.before:
+            Color(*theme.TRACK)
+            self._track = RoundedRectangle(radius=[BUTTON_RADIUS])
         self._fill(options, chosen, on_choose, Segment)
-        segments = list(self.buttons.values())
-        end = self.height / 2
-        for index, segment in enumerate(segments):
-            first, last = index == 0, index == len(segments) - 1
-            segment.corners = [end if first else 0, end if last else 0,
-                               end if last else 0, end if first else 0]
-            segment.bind(pos=self._redraw, size=self._redraw)
-        with self.canvas.after:
-            Color(*theme.OUTLINE)
-            self._outline = Line(width=HAIRLINE)
-            self._dividers = [Line(width=HAIRLINE) for _ in segments[1:]]
+        for segment in self.buttons.values():
+            segment.corners = [BUTTON_RADIUS - SEGMENT_INSET] * 4
         self.bind(pos=self._redraw, size=self._redraw)
 
     def _redraw(self, *_):
-        self._outline.rounded_rectangle = (self.x, self.y, self.width, self.height,
-                                           self.height / 2)
-        for line, segment in zip(self._dividers, list(self.buttons.values())[1:]):
-            line.points = [segment.x, self.y, segment.x, self.top]
+        self._track.pos, self._track.size = self.pos, self.size
 
 
 class ChipWrap(Choices, StackLayout):
@@ -299,11 +317,13 @@ def share_by_words(widgets, room=dp(20)):
 
 
 # ---------------------------------------------------------------- buttons
-# (fill, label, outline) for each kind of Material button.
+# (fill, label, outline) for each kind of button: a fill that is a tuple of
+# colours is a face running top to bottom through them (face()). 'filled' is
+# Hanami's main button, in the pink; 'tonal' its plain one, a pane with a ring.
 BUTTON_STYLES = {
-    'filled': (theme.PRIMARY_CONTAINER, theme.ON_PRIMARY_CONTAINER, None),
-    'tonal': (theme.SECONDARY_CONTAINER, theme.ON_SECONDARY_CONTAINER, None),
-    'outlined': (theme.TRANSPARENT, theme.PRIMARY, theme.OUTLINE),
+    'filled': (theme.PINK_FACE, theme.ON_ACCENT, theme.EDGE),
+    'tonal': (theme.BUTTON_FACE, theme.ON_SURFACE, theme.BUTTON_RING),
+    'outlined': (theme.TRANSPARENT, theme.ON_SURFACE, theme.BUTTON_RING),
     'text': (theme.TRANSPARENT, theme.PRIMARY, None),
     'danger': (theme.TRANSPARENT, theme.ERROR, None),
     'danger-tonal': (theme.ERROR_CONTAINER, theme.ON_ERROR_CONTAINER, None),
@@ -311,9 +331,8 @@ BUTTON_STYLES = {
 
 
 class FlatButton(Button):
-    """A Material button, full-rounded and 40dp high: 'filled' for the one
-    main action on a screen, 'tonal' for the others, 'outlined' and 'text'
-    for the least - and 'danger' and 'danger-tonal' for what cannot be
+    """A button, a rounded pane 40dp high: 'filled' for the one main action
+    on a screen, 'tonal' for the others, 'outlined' and 'text' for the least - and 'danger' and 'danger-tonal' for what cannot be
     undone. Given size_hint_x=None and no width, it is as wide as its words.
     Its label keeps clear of the edges, and is cut short rather than running
     into them should it ever be too long."""
@@ -342,7 +361,10 @@ class FlatButton(Button):
             self.bind(text=self._fit)
             self._fit()
         self._paint()
-        self.ripple = ripple(self, radius=lambda: self.height / 2, color=lambda: self.color)
+        self.ripple = ripple(self, radius=lambda: self._corner(), color=lambda: self.color)
+
+    def _corner(self):
+        return min(BUTTON_RADIUS, self.height / 2)
 
     def _fit(self, *_):
         side = BUTTON_PADDING / 2 if self.style in ('text', 'danger') else BUTTON_PADDING
@@ -357,12 +379,20 @@ class FlatButton(Button):
         if self.disabled:
             fill = theme.DISABLED_FILL if fill != theme.TRANSPARENT else fill
             edge = theme.DISABLED_FILL if edge else None
-        blend(self._color, fill, widget=self)
+        if isinstance(fill[0], tuple):
+            # A face: its colours are in the picture, drawn as they are.
+            self._rect.texture = face(fill)
+            Animation.cancel_all(self._color)
+            self._color.rgba = (1, 1, 1, 1)
+        else:
+            self._rect.texture = None
+            blend(self._color, fill, widget=self)
         blend(self._edge_color, edge or theme.TRANSPARENT, widget=self)
+        self.bold = self.style == 'filled'
         self.color = label
 
     def _redraw(self, *_):
-        radius = self.height / 2
+        radius = self._corner()
         self._rect.pos = self.pos
         self._rect.size = self.size
         self._rect.radius = [radius]
@@ -499,9 +529,9 @@ class IconButton(ButtonBehavior, Widget):
 
 
 class Toggle(ButtonBehavior, Widget):
-    """Material's switch. Off: an outlined track with a small thumb. On: a
-    filled track, the thumb grown and over at the other end, with a tick.
-    It slides between the two; on_change(active) hears a touch change it.
+    """Hanami's switch: a soft track that turns the suite's pink, and a wide
+    white knob that slides across it. on_change(active) hears a touch change
+    it.
 
     Not called Switch: Kivy styles widgets by class name, and would draw its
     own switch's pictures over this one."""
@@ -514,14 +544,16 @@ class Toggle(ButtonBehavior, Widget):
                          pos_hint={'center_y': 0.5}, **kwargs)
         self._on_change = on_change
         with self.canvas:
-            self._track_color = Color()
+            self._track_color = Color(*theme.SWITCH_TRACK)
             self._track = RoundedRectangle(radius=[dp(16)])
+            self._pink_color = Color()
+            self._pink = RoundedRectangle(radius=[dp(16)])
             self._edge_color = Color()
-            self._edge = Line(width=dp(1))
-            self._thumb_color = Color()
-            self._thumb = Ellipse()
-            self._tick_color = Color()
-            self._tick = Line(width=STROKE, joint='round', cap='round')
+            self._edge = Line(width=HAIRLINE)
+            Color(0, 0, 0, 0.12)
+            self._shade = RoundedRectangle()
+            Color(1, 1, 1, 1)
+            self._thumb = RoundedRectangle()
         self.active = active
         self.travel = 1.0 if active else 0.0
         self.bind(pos=self._redraw, size=self._redraw, travel=self._redraw)
@@ -548,19 +580,16 @@ class Toggle(ButtonBehavior, Widget):
     def _redraw(self, *_):
         share = self.travel
         self._track.pos, self._track.size = self.pos, self.size
-        self._track_color.rgba = self._mix(theme.SURFACE_CONTAINER_HIGHEST, theme.PRIMARY, share)
-        self._edge_color.rgba = theme.with_alpha(theme.OUTLINE, 1 - share)
-        inset = dp(1)
-        self._edge.rounded_rectangle = (self.x + inset, self.y + inset, self.width - 2 * inset,
-                                        self.height - 2 * inset, self.height / 2 - inset)
-        thumb = dp(16) + dp(8) * share
-        cx = self.x + dp(16) + (self.width - dp(32)) * share
-        self._thumb_color.rgba = self._mix(theme.OUTLINE, theme.ON_PRIMARY, share)
-        self._thumb.pos = (cx - thumb / 2, self.center_y - thumb / 2)
-        self._thumb.size = (thumb, thumb)
-        # The track's own pink, as ON_PRIMARY_CONTAINER is the thumb's colour on dark.
-        self._tick_color.rgba = theme.with_alpha(theme.PRIMARY, share)
-        _draw_tick(self._tick, cx - dp(8), self.center_y - dp(8), dp(16))
+        self._pink.pos, self._pink.size = self.pos, self.size
+        self._pink_color.rgba = theme.with_alpha(theme.ACCENT, share)
+        self._edge_color.rgba = theme.with_alpha(theme.EDGE, share)
+        self._edge.rounded_rectangle = (self.x, self.y, self.width, self.height, self.height / 2)
+        size = self.height - dp(6)
+        knob = size * 1.15
+        x = self.x + dp(3) + (self.width - dp(6) - knob) * share
+        y = self.center_y - size / 2
+        for part, low in ((self._shade, dp(1)), (self._thumb, 0)):
+            part.pos, part.size, part.radius = (x, y - low), (knob, size), [size / 2]
 
 
 class Tab(ButtonBehavior, Label):
@@ -649,11 +678,12 @@ class Dialog(Entrance, ModalView):
         self.width = max(dp(280), min(Window.width - dp(48), dp(560)))
         padding = [dp(24), dp(24), dp(24), dp(24)]
         inner = self.width - padding[0] - padding[2]
-        card = Card(orientation='vertical', radius=theme.EXTRA_LARGE,
+        card = Card(orientation='vertical', radius=theme.LARGE,
                     fill=theme.SURFACE_CONTAINER_HIGH, size_hint_y=None, padding=padding,
                     spacing=dp(16))
         card.bind(minimum_height=card.setter('height'), height=self.setter('height'))
-        card.add_widget(self._words(title, theme.HEADLINE_SMALL, theme.ON_SURFACE, inner))
+        card.add_widget(self._words(title, theme.HEADLINE_SMALL, theme.ON_SURFACE, inner,
+                                    font_name=theme.SERIF))
         if message:
             card.add_widget(self._words(message, theme.BODY_MEDIUM, theme.ON_SURFACE_VARIANT, inner))
         card.add_widget(Widget(size_hint_y=None, height=dp(8)))       # 24dp over the buttons
@@ -662,9 +692,9 @@ class Dialog(Entrance, ModalView):
         self.add_widget(card)
 
     @staticmethod
-    def _words(text, size, color, width):
+    def _words(text, size, color, width, **kwargs):
         label = Label(text=text, font_size=size, color=color, halign='left',
-                      valign='top', size_hint_y=None, text_size=(width, None))
+                      valign='top', size_hint_y=None, text_size=(width, None), **kwargs)
         label.bind(texture_size=lambda widget, value: setattr(widget, 'height', value[1]))
         label.texture_update()          # measured now, so the card opens at its size
         return label

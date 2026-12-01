@@ -1,4 +1,13 @@
-"""Material 3's colours, type and shapes, in the form Kivy wants them.
+"""Hanami's look on the phone: the suite's colours, type and shapes, in the
+form Kivy wants them.
+
+Since 1.5.78 the phone app is drawn as Hanami and the suite's desktop apps
+are (Hanami's suitetheme.py): a plain page - white, or #202127 on dark - with
+what is read on it in faintly pink panels behind a hairline edge, Hanami's
+text and dim greys, buttons as rounded panes rather than Material's pills,
+the main one in the suite's pink, and titles in Geist Serif (SERIF). The role
+names stay Material's, so the screens read the same; their colours are
+Hanami's.
 
 The colours are the suite's blossom pink, as in every suite app - Hanami's
 suitetheme.py on the desktop, Homework Hub's dashboard - and never the
@@ -125,9 +134,9 @@ class Palette:
         return at_tone(tone, a1 + (a2 - a1) * share, b1 + (b2 - b1) * share)
 
 
-# The palettes beside the pink: Material's lilac for work in progress, the
-# suite's cool greys for surfaces and outlines, and green and amber for
-# finished and checking.
+# The palettes beside the pink: Material's lilac for work in progress, and
+# green and amber for finished and checking. Surfaces and text are Hanami's
+# own colours, below.
 def _table(tones: dict) -> Palette:
     return Palette({tone: rgba(value) for tone, value in tones.items()})
 
@@ -135,14 +144,6 @@ def _table(tones: dict) -> Palette:
 _TERTIARY = {
     100: '#ffffff', 99: '#fffbfe', 95: '#f6edff', 90: '#eaddff', 80: '#d0bcff', 70: '#b69df8',
     60: '#9a82db', 50: '#7f67be', 40: '#6750a4', 30: '#4f378b', 20: '#381e72', 10: '#21005d',
-    0: '#000000'}
-_NEUTRAL = {
-    100: '#ffffff', 99: '#fbfcff', 95: '#edf1f9', 90: '#dfe2eb', 80: '#c3c6cf', 70: '#a8abb3',
-    60: '#8d9198', 50: '#74777e', 40: '#5b5e65', 30: '#44474d', 20: '#2e3037', 10: '#191b21',
-    0: '#000000'}
-_VARIANT = {
-    100: '#ffffff', 99: '#fbfcff', 95: '#ebf1ff', 90: '#dce2f3', 80: '#c0c6d7', 70: '#a5abbb',
-    60: '#8a91a0', 50: '#717786', 40: '#595e6d', 30: '#414754', 20: '#2b303d', 10: '#171b27',
     0: '#000000'}
 _GREEN = {
     100: '#ffffff', 99: '#f5fff4', 95: '#c6ffc6', 90: '#a6f5a8', 80: '#8ad88d', 70: '#6fbc73',
@@ -171,11 +172,32 @@ def _phone_is_dark():
         return True
 
 
+# Light or dark, as Hanami's Settings > Appearance offers it: following the
+# phone, or always one. Saved as the settings' `theme` (the desktop's own
+# word for the same choice), and read here before anything is drawn - a
+# change takes effect as Grabbit opens again (bootstrap.restart).
+MODES = [('system', 'Follow phone'), ('light', 'Light'), ('dark', 'Dark')]
+
+
+def chosen_mode() -> str:
+    try:
+        import json
+        from grabbit_mobile.paths import data_dir
+        with open(data_dir() / 'settings.json', encoding='utf-8') as handle:
+            value = json.load(handle).get('theme', 'system')
+    except Exception:
+        return 'system'
+    return value if value in dict(MODES) else 'system'
+
+
+MODE = chosen_mode()
 _night = _phone_is_dark()
 if _night is None:
     _night = os.environ.get('GRABBIT_THEME', 'dark') != 'light'
+elif MODE != 'system':
+    _night = MODE == 'dark'
 DARK = _night
-_tertiary, _neutral, _variant = _table(_TERTIARY), _table(_NEUTRAL), _table(_VARIANT)
+_tertiary = _table(_TERTIARY)
 
 # Material's own error colours.
 _error = Palette({tone: rgba(value) for tone, value in {
@@ -192,41 +214,68 @@ def _role(palette, light: int, dark: int) -> tuple:
     return palette.tone(dark if DARK else light)
 
 
+def _pick(light: str, dark: str, alpha: float = 1.0) -> tuple:
+    return rgba(dark if DARK else light, alpha)
+
+
 # ------------------------------------------------------------------ roles
 # The suite's pink: ACCENT filled, ON_ACCENT on it, ROSE for the pink as
 # words or a line on light. The same three as Hanami's suitetheme.py.
 ACCENT = rgba('#ffd1dc')
 ON_ACCENT = rgba('#a61e4d')
 ROSE = rgba('#c2255c')
+# ACCENT as an outline: deeper on white, where the pale pink would vanish
+# (suitetheme's Colors.edge).
+EDGE = _pick('#ee9fb5', '#ffd1dc')
 
 PRIMARY = ACCENT if DARK else ROSE
 ON_PRIMARY = ON_ACCENT if DARK else rgba('#ffffff')
 PRIMARY_CONTAINER = ACCENT
 ON_PRIMARY_CONTAINER = ON_ACCENT
 SECONDARY = PRIMARY
-SECONDARY_CONTAINER = rgba('#3a1f2a' if DARK else '#fff0f4')
-ON_SECONDARY_CONTAINER = PRIMARY
+# What is chosen - a row picked out, the graph's download: a deeper blush
+# than a panel's, under the pink as words.
+SECONDARY_CONTAINER = _pick('#ffe6ec', '#3d2b33')
+ON_SECONDARY_CONTAINER = _pick('#a61e4d', '#ffd1dc')
 TERTIARY = _role(_tertiary, 40, 80)
 TERTIARY_CONTAINER = _role(_tertiary, 90, 30)
 ON_TERTIARY_CONTAINER = _role(_tertiary, 10, 90)
-ERROR = _role(_error, 40, 80)
+ERROR = _pick('#c62828', '#ff8a80')
 ON_ERROR = _role(_error, 100, 20)
 ERROR_CONTAINER = _role(_error, 90, 30)
 ON_ERROR_CONTAINER = _role(_error, 10, 90)
 
-SURFACE = _role(_neutral, 98, 6)
-SURFACE_CONTAINER_LOWEST = _role(_neutral, 100, 4)
-SURFACE_CONTAINER_LOW = _role(_neutral, 96, 10)
-SURFACE_CONTAINER = _role(_neutral, 94, 12)
-SURFACE_CONTAINER_HIGH = _role(_neutral, 92, 17)
-SURFACE_CONTAINER_HIGHEST = _role(_neutral, 90, 22)
-ON_SURFACE = _role(_neutral, 10, 90)
-ON_SURFACE_VARIANT = _role(_variant, 30, 80)
-OUTLINE = _role(_variant, 50, 60)
-OUTLINE_VARIANT = _role(_variant, 80, 30)
-INVERSE_SURFACE = _role(_neutral, 20, 90)
-INVERSE_ON_SURFACE = _role(_neutral, 95, 20)
+# Hanami's surfaces: the page, and the panels on it (suitetheme's tile) -
+# faintly pink on light, a step up from the page on dark. A sheet or a
+# dialog is solid and a step further up.
+SURFACE = _pick('#ffffff', '#202127')
+SURFACE_CONTAINER_LOWEST = _pick('#ffffff', '#1b1c21')
+SURFACE_CONTAINER_LOW = _pick('#fffafb', '#26262c')
+SURFACE_CONTAINER = _pick('#fff6f8', '#2b2a31')
+SURFACE_CONTAINER_HIGH = _pick('#ffffff', '#2f2e35')
+SURFACE_CONTAINER_HIGHEST = _pick('#f1e8ea', '#3a3940')
+# A panel's hairline edge (suitetheme's border over the tile).
+PANEL_EDGE = _pick('#ecdfe3', '#403f45')
+# Hanami's text and its dim grey.
+ON_SURFACE = _pick('#1d1d22', '#ececf1')
+ON_SURFACE_VARIANT = _pick('#6e6e7a', '#9a9aa6')
+OUTLINE = _pick('#a9a5ab', '#6c6b74')
+OUTLINE_VARIANT = _pick('#e3dfe1', '#403f45')
+INVERSE_SURFACE = _pick('#2b2a31', '#ececf1')
+INVERSE_ON_SURFACE = _pick('#ececf1', '#202127')
 SCRIM = (0.0, 0.0, 0.0, 1.0)
+
+# A segmented choice's track and the chosen one's pane on it - Hanami's
+# segmented rows: a sunk grey track, the choice a raised white pane.
+TRACK = _pick('#f1e8ea', '#1d1d22')
+THUMB = _pick('#ffffff', '#414147')
+# Hanami's plain button: a pane with a ring around it, its face lighter at
+# the top. And its main one: the pink, from blush at the top to ACCENT.
+BUTTON_FACE = (_pick('#ffffff', '#46464c'), _pick('#f7f5f7', '#3c3c42'))
+BUTTON_RING = _pick('#e0d9dc', '#55545b')
+PINK_FACE = (rgba('#fff8fa'), rgba('#ffe4eb'), rgba('#ffc2d1'))
+# A switch's track while off (suitetheme's _pill_switch).
+SWITCH_TRACK = (1, 1, 1, 34 / 255) if DARK else (0, 0, 0, 22 / 255)
 
 SUCCESS = _role(_green, 40, 80)
 WARNING = _role(_amber, 50, 80)
@@ -257,10 +306,32 @@ def state_color(state: str, alpha: float = 1.0) -> tuple:
     return with_alpha(STATE_COLORS.get(state, ON_SURFACE_VARIANT), alpha)
 
 
+# Vercel's Geist Serif (SIL Open Font License, beside this file), Hanami's
+# face for titles: the app's name, a page's, a dialog's.
+SERIF_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'GeistSerif-Regular.ttf')
+# Kivy's name for its default font, which fonts.py makes the phone's own,
+# stands in should the file be missing.
+SERIF = 'GeistSerif' if os.path.isfile(SERIF_FILE) else 'Roboto'
+
+
+def register_serif() -> None:
+    """Make SERIF a font Kivy knows - before any title is drawn, so as this
+    is first imported."""
+    if SERIF != 'Roboto':
+        from kivy.core.text import LabelBase
+        LabelBase.register(SERIF, SERIF_FILE)
+
+
+register_serif()
+
+
 # -------------------------------------------------------------- type, shape
 # Material's type scale. In dp, as the rest of the app's sizes are, so a
 # larger font setting on the phone does not push words out of their rows.
 HEADLINE_SMALL = dp(24)
+# The app's name and a page's, in SERIF: Hanami's title, a little larger than
+# Material's, as a serif face reads smaller.
+PAGE_TITLE = dp(26)
 TITLE_LARGE = dp(22)
 TITLE_MEDIUM = dp(16)
 TITLE_SMALL = dp(14)

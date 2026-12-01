@@ -1,9 +1,9 @@
 """Settings, full screen: the phone's counterpart to the desktop's Options.
 
-A Material settings list: sections under headings in the primary colour,
-each setting its name and a line saying what it does, with a switch beside
-it - a touch anywhere on it turns it over - or, for more than on and off,
-the same segmented buttons the download page has. A change is saved at once,
+Laid out as Hanami's Settings are: each section a panel with its heading in
+bold at the top, each setting its name and a line saying what it does, with a
+switch beside it - a touch anywhere on it turns it over - or, for more than
+on and off, the same segmented choices the download page has. A change is saved at once,
 and the downloader - in its own process - reads the settings again
 (remote.py).
 """
@@ -15,13 +15,14 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.widget import Widget
 
 from grabbit import APP_VERSION
 
 from . import theme
 from .choose import OptionRow
 from .motion import Entrance, ripple
-from .widgets import FlatButton, Toggle, top_bar
+from .widgets import Card, FlatButton, Toggle, top_bar
 
 AT_ONCE = [(count, str(count)) for count in range(1, 6)]
 # How much a finished torrent gives back before it stops seeding, as a share of
@@ -85,8 +86,8 @@ class SettingsPage(Entrance, ModalView):
         scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
         # Room on the right for the scroll bar, which is drawn over whatever
         # is there, so no choice has its edge under it.
-        self.body = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(8),
-                              padding=[0, 0, dp(9), dp(24)])
+        self.body = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(12),
+                              padding=[0, dp(4), dp(9), dp(24)])
         self.body.bind(minimum_height=self.body.setter('height'))
         scroll.add_widget(self.body)
         column.add_widget(scroll)
@@ -95,9 +96,15 @@ class SettingsPage(Entrance, ModalView):
 
     # ------------------------------------------------------------ building
     def _build(self):
-        body, settings = self.body, self.settings
+        settings = self.settings
 
-        body.add_widget(self._section('Updates'))
+        body = self._section('Look')
+        self._setting('Light or dark', '', theme.MODES, theme.MODE, 'theme',
+                      on_change=self.change_mode)
+        self.mode_note = self._note('')
+        body.add_widget(self.mode_note)
+
+        body = self._section('Updates')
         line = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(10))
         version = Label(text=f'Grabbit {APP_VERSION}', color=theme.ON_SURFACE,
                         font_size=theme.BODY_LARGE, halign='left', valign='middle')
@@ -117,7 +124,7 @@ class SettingsPage(Entrance, ModalView):
                      'When Grabbit opens, and twice a day while it is open.',
                      bool(settings.check_for_updates), 'check_for_updates')
 
-        body.add_widget(self._section('Downloads'))
+        body = self._section('Downloads')
         self.at_once = self._setting(
             'Downloads at once', '', AT_ONCE,
             int(getattr(settings, 'android_downloads_at_once', 3) or 3),
@@ -139,7 +146,7 @@ class SettingsPage(Entrance, ModalView):
                      'is on Wi-Fi.',
                      bool(getattr(settings, 'wifi_only', False)), 'wifi_only')
 
-        body.add_widget(self._section('Torrents'))
+        body = self._section('Torrents')
         self._switch('Seed after downloading',
                      'Upload to other peers after the download finishes.',
                      bool(settings.seed_after_download), 'seed_after_download')
@@ -147,7 +154,7 @@ class SettingsPage(Entrance, ModalView):
                       '',
                       RATIOS, float(settings.seed_ratio), 'seed_ratio')
 
-        body.add_widget(self._section('Running in the background'))
+        body = self._section('Running in the background')
         self.battery_note = self._note('')
         body.add_widget(self.battery_note)
         self.battery_slot = BoxLayout(size_hint_y=None, height=0)
@@ -160,10 +167,18 @@ class SettingsPage(Entrance, ModalView):
         self.show_battery()
 
     def _section(self, text):
-        label = Label(text=text, color=theme.PRIMARY, font_size=theme.TITLE_SMALL,
-                      size_hint_y=None, height=dp(44), halign='left', valign='bottom')
+        """A panel for a section, its heading at the top; what follows goes
+        into it, until the next."""
+        panel = Card(orientation='vertical', size_hint_y=None, radius=theme.MEDIUM,
+                     padding=[dp(16), dp(8), dp(16), dp(12)], spacing=dp(4))
+        panel.bind(minimum_height=panel.setter('height'))
+        label = Label(text=text, color=theme.ON_SURFACE, font_size=theme.TITLE_MEDIUM, bold=True,
+                      size_hint_y=None, height=dp(36), halign='left', valign='middle')
         label.bind(size=lambda widget, value: setattr(widget, 'text_size', value))
-        return label
+        panel.add_widget(label)
+        self.body.add_widget(panel)
+        self.into = panel
+        return panel
 
     @staticmethod
     def _title(text):
@@ -185,16 +200,17 @@ class SettingsPage(Entrance, ModalView):
     def _switch(self, title, note, active, name):
         """A setting that is on or off - saved as soon as it is turned over."""
         line = SwitchLine(title, note, active, lambda value: self.change(name, value))
-        self.body.add_widget(line)
+        self.into.add_widget(line)
         return line
 
-    def _setting(self, title, note, options, chosen, name):
+    def _setting(self, title, note, options, chosen, name, on_change=None):
         """A heading, what it does, and its choices - saved as soon as chosen."""
-        self.body.add_widget(self._title(title))
+        self.into.add_widget(self._title(title))
         if note:
-            self.body.add_widget(self._note(note))
-        row = OptionRow(options, chosen, lambda value: self.change(name, value))
-        self.body.add_widget(row)
+            self.into.add_widget(self._note(note))
+        row = OptionRow(options, chosen, on_change or (lambda value: self.change(name, value)))
+        self.into.add_widget(row)
+        self.into.add_widget(Widget(size_hint_y=None, height=dp(4)))
         return row
 
     # -------------------------------------------------------------- saving
@@ -202,6 +218,22 @@ class SettingsPage(Entrance, ModalView):
         setattr(self.settings, name, value)
         self.settings.save()
         self.app.engine.settings_changed()
+
+    # ---------------------------------------------------------------- look
+    def change_mode(self, value):
+        """Light or dark: saved, and Grabbit opens again in it, as every
+        colour is settled once as it starts (theme.py)."""
+        self.change('theme', value)
+        if value == theme.MODE:
+            self.mode_note.text = ''
+            return
+        self.mode_note.text = 'Grabbit opens again in its new look.'
+        from grabbit_mobile.bootstrap import restart
+
+        def again(*_):
+            if not restart():
+                self.mode_note.text = 'Grabbit takes its new look the next time it opens.'
+        Clock.schedule_once(again, 0.4)
 
     # ------------------------------------------------------------- updates
     def check_now(self):

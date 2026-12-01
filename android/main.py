@@ -350,8 +350,8 @@ class GrabbitApp(App):
                         padding=[dp(4), 0, 0, 0])
         # The name is always as wide as it is - on a narrower phone the speeds
         # beside it give way, rather than the name wrapping onto two lines.
-        name = Label(text='Grabbit', color=theme.ON_SURFACE, font_size=theme.TITLE_LARGE,
-                     size_hint_x=None)
+        name = Label(text='Grabbit', color=theme.ON_SURFACE, font_size=theme.PAGE_TITLE,
+                     font_name=theme.SERIF, size_hint_x=None)
         name.bind(texture_size=lambda widget, value: setattr(widget, 'width', value[0]))
         name.texture_update()
         self.speed_label = Label(text='↓ 0 B/s   ↑ 0 B/s', color=theme.ON_SURFACE_VARIANT,
@@ -398,8 +398,8 @@ class GrabbitApp(App):
         bar = BoxLayout(size_hint_y=None, height=dp(56), spacing=dp(4), padding=[-dp(4), 0, 0, 0])
         leave = IconButton('close', color=theme.ON_SURFACE, width=dp(48))
         leave.bind(on_release=lambda *_: self.stop_choosing())
-        self.chosen_label = Label(text='', color=theme.ON_SURFACE, font_size=theme.TITLE_LARGE,
-                                  halign='left', valign='middle', shorten=True,
+        self.chosen_label = Label(text='', color=theme.ON_SURFACE, font_size=theme.PAGE_TITLE,
+                                  font_name=theme.SERIF, halign='left', valign='middle', shorten=True,
                                   shorten_from='right')
         self.chosen_label.bind(size=lambda widget, value: setattr(widget, 'text_size', value))
         self.choose_all_button = FlatButton(text='Select all', style='text', size_hint_x=None,
