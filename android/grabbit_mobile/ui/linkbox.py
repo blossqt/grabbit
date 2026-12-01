@@ -23,7 +23,7 @@ import logging
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.core.text import Label as CoreLabel
-from kivy.graphics import Color, Rectangle, RoundedRectangle
+from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
 from kivy.metrics import dp
 from kivy.properties import StringProperty
 from kivy.uix.boxlayout import BoxLayout
@@ -32,6 +32,7 @@ from kivy.uix.textinput import TextInput
 
 from ..bootstrap import public_class
 from . import theme
+from .widgets import HAIRLINE
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ VISIBLE, GONE = 0, 8
 
 # Either side of the words in the box.
 SIDE = dp(20)
+RADIUS = dp(12)         # the box's corners, as a button's (widgets.BUTTON_RADIUS)
 # How long Kivy's copy of the words stays once Android has been told to show
 # the field, where Android cannot say when it has drawn it (no Choreographer).
 HANDOVER = 0.07
@@ -68,10 +70,13 @@ class LinkBox(BoxLayout):
     def __init__(self, hint='Paste a link', **kwargs):
         super().__init__(**kwargs)
         self.hint = hint
-        # Shaped like Android's own search bars: a pill, filled, no outline.
+        # A panel, as Hanami's text boxes are: the panels' blush, rounded,
+        # with their hairline edge.
         with self.canvas.before:
-            Color(*theme.SURFACE_CONTAINER_HIGH)
+            Color(*theme.SURFACE_CONTAINER)
             self._fill = RoundedRectangle()
+            Color(*theme.PANEL_EDGE)
+            self._edge = Line(width=HAIRLINE)
         with self.canvas:
             self._copy_color = Color(*theme.TRANSPARENT)
             self._copy = Rectangle()
@@ -89,7 +94,8 @@ class LinkBox(BoxLayout):
     def _redraw(self, *_):
         self._fill.pos = self.pos
         self._fill.size = self.size
-        self._fill.radius = [self.height / 2]
+        self._fill.radius = [RADIUS]
+        self._edge.rounded_rectangle = (self.x, self.y, self.width, self.height, RADIUS)
         self._draw_copy()
 
     def copy_field(self, scrolled: int):

@@ -645,3 +645,23 @@ def paint_window(colour: str, light: bool = False) -> None:
                    value - (1 << 32), bool(light))
     except Exception:
         log.exception('could not colour the window')
+
+
+def restart() -> bool:
+    """Close Grabbit's window and open it again - for a new look, whose
+    colours are settled as the app starts (ui/theme.py). The downloads go on
+    meanwhile: they run in a process of their own. False off a phone, or if
+    Android would not, and the window stays as it is."""
+    try:
+        from jnius import JavaClass, JavaStaticMethod, MetaJavaClass, autoclass
+    except ImportError:
+        return False        # not on a phone
+    try:
+        class Look(JavaClass, metaclass=MetaJavaClass):
+            __javaclass__ = 'com/grabbit/downloader/Look'
+            restart = JavaStaticMethod('(Landroid/app/Activity;)Z')
+
+        return bool(Look.restart(autoclass('org.kivy.android.PythonActivity').mActivity))
+    except Exception:
+        log.exception('could not open Grabbit again')
+        return False
