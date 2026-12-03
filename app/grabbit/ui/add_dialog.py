@@ -414,7 +414,7 @@ class MediaCard(LinkCard):
         self._wanted = choices.remembered(settings.video_quality, settings.video_container)
         for value, label in choices.types(self.source):
             self.kind.addItem(label, value)
-        self._select(self.kind, self._wanted[0])
+        self._select(self.kind, choices.first_type(self.source, self._wanted[0]))
         self.kind.currentIndexChanged.connect(self._kind_changed)
         self.format.currentIndexChanged.connect(self._format_changed)
         self.quality.currentIndexChanged.connect(lambda _: self.changed.emit())
