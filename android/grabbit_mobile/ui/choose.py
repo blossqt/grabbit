@@ -547,6 +547,10 @@ class ChoosePage(Entrance, ModalView):
             offered = [('audio', 'Audio')] if audio_only else [
                 t for t in TYPES if t[0] != 'image' or single]
             self.kind = 'audio' if audio_only else self._kind_from(self.quality)
+            if single and self.source.animation:
+                # A GIF on X: nothing to hear, so a GIF first and no audio.
+                offered = [t for t in TYPES if t[0] in ('gif', 'video', 'image')]
+                self.kind = choices.first_type(self.source, self.kind)
             self.heights = sorted({h for i in self.items for h in (i.heights or [])},
                                   reverse=True)
             self.choices.add_widget(_heading('Save as'))

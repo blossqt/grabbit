@@ -2,7 +2,9 @@
 its quality - each offering only what the one before it allows, and only
 what the source actually has.
 
-A track with no picture is offered as audio alone; a video's resolutions are
+A track with no picture is offered as audio alone, and a clip with no sound -
+the GIF a post on X holds, which X keeps as a silent MP4 - as a GIF first and
+never as audio; a video's resolutions are
 the ones it comes in, with their real dimensions; an audio file is offered no
 higher a sample rate or bitrate than the original has. The desktop's Add
 dialog asks these questions, and choice() turns the answers into what a
@@ -23,6 +25,10 @@ LOSSLESS = ('flac', 'wav')
 BITRATES = [320, 256, 192, 160, 128, 96, 64]                  # kbps
 SAMPLE_RATES = [192000, 176400, 96000, 88200, 48000, 44100, 32000, 22050]
 GIF_WIDTHS = [720, 480, 360, 240]
+
+# Containers a format whose codecs the site never named is a video in. X's
+# GIFs and many plain MP4 links come like that: no codec, no size, only a URL.
+VIDEO_EXTS = ('mp4', 'm4v', 'mov', 'webm', 'mkv', 'gif', 'gifv', '3gp')
 
 _CODECS = {'mp4a': 'AAC', 'aac': 'AAC', 'opus': 'Opus', 'vorbis': 'Vorbis', 'mp3': 'MP3',
            'flac': 'FLAC', 'alac': 'ALAC', 'ac-3': 'AC-3', 'ec-3': 'E-AC-3', 'pcm': 'PCM'}
@@ -55,6 +61,7 @@ class Source:
     rate: int = 0                                     # its best sound's, in Hz
     kbps: int = 0
     live: bool = False
+    animation: bool = False                           # a GIF, kept as a silent clip
 
     def sound(self, fmt: str = '') -> Stream | None:
         """The sound a download in that format starts from: the best - or for
@@ -85,14 +92,46 @@ def _codec(name: str) -> str:
     return name.upper() if name and name != 'none' else ''
 
 
+def _is_animation(formats: list) -> bool:
+    """A GIF posted on X: every format one of its tweet_video MP4s, which
+    have no sound at all."""
+    return bool(formats) and all('/tweet_video/' in (f.get('url') or '') for f in formats)
+
+
+def _seen(f: dict) -> bool:
+    """Whether a format has a picture - said so, or, its codecs unnamed, a
+    size or a video's container."""
+    if f.get('vcodec') not in (None, 'none'):
+        return True
+    if f.get('vcodec') is not None:
+        return False
+    return bool(f.get('height')) or (f.get('ext') in VIDEO_EXTS
+                                     and f.get('acodec') in (None, 'none'))
+
+
+def _orig_size(info: dict) -> tuple:
+    """(width, height) of a picture whose formats did not say: the link's
+    own, or X's 'orig' thumbnail, which is the clip's first frame as it is."""
+    if info.get('width') and info.get('height'):
+        return int(info['width']), int(info['height'])
+    for thumb in info.get('thumbnails') or []:
+        if thumb.get('id') == 'orig' and thumb.get('width') and thumb.get('height'):
+            return int(thumb['width']), int(thumb['height'])
+    return 0, 0
+
+
 def source_of(item, live: bool = False) -> Source:
     """Read the source's formats, as the link was read (item.info)."""
-    formats = [f for f in ((item.info or {}).get('formats') or [])
+    info = item.info or {}
+    formats = [f for f in (info.get('formats') or [])
                if f.get('ext') != 'mhtml']                     # storyboards, not video
-    source = Source(live=live)
+    source = Source(live=live, animation=_is_animation(formats))
     widest = {}
+    unsized = False
     for f in formats:
-        if f.get('vcodec') not in (None, 'none') or (f.get('vcodec') is None and f.get('height')):
+        if _seen(f):
+            if not f.get('height'):
+                unsized = True
             height = int(f.get('height') or 0)
             if height:
                 widest[height] = max(widest.get(height, 0), int(f.get('width') or 0))
@@ -100,6 +139,10 @@ def source_of(item, live: bool = False) -> Source:
             if f.get('ext') == 'webm':
                 source.webm = True
     source.sizes = sorted(((w, h) for h, w in widest.items()), key=lambda s: -s[1])
+    if unsized and not source.sizes:
+        width, height = _orig_size(info)
+        if height:
+            source.sizes = [(width, height)]
     if not source.sizes and not formats:
         # Read without its formats - a playlist's entry: what the link said.
         source.sizes = [(0, h) for h in sorted(set(item.heights or []), reverse=True)]
@@ -124,7 +167,8 @@ def source_of(item, live: bool = False) -> Source:
     source.rate = max([int(f.get('asr') or 0) for f in sounds] or [0])
     source.kbps = max([int(f.get('abr') or 0) for f in sounds] or [0])
     # Every format a sound alone - SoundCloud, a podcast: nothing to see.
-    source.picture = bool(source.sizes) or (not formats and item.kind != 'audio')
+    source.picture = (bool(source.sizes) or unsized
+                      or (not formats and item.kind != 'audio'))
     if formats and not source.sizes and all(f.get('vcodec') == 'none' for f in formats):
         source.picture = False
     return source
@@ -135,7 +179,18 @@ def types(source: Source) -> list:
         return [t for t in TYPES if t[0] == 'audio']
     if source.live:                     # no end to take a GIF or a frame from
         return [t for t in TYPES if t[0] in ('video', 'audio')]
+    if source.animation:                # nothing to hear: a GIF first
+        return [t for t in TYPES if t[0] == 'gif'] + [t for t in TYPES if t[0] in ('video', 'image')]
     return list(TYPES)
+
+
+def first_type(source: Source, wanted: str) -> str:
+    """The type a card starts on: the one Settings remembers, but a GIF for
+    a GIF, and audio for a sound."""
+    offered = [t[0] for t in types(source)]
+    if source.animation and wanted in ('video', 'audio'):
+        return 'gif'
+    return wanted if wanted in offered else offered[0]
 
 
 def formats(kind: str, source: Source) -> list:
