@@ -2,9 +2,10 @@
 its quality - each offering only what the one before it allows, and only
 what the source actually has.
 
-A track with no picture is offered as audio alone, and a clip with no sound -
-the GIF a post on X holds, which X keeps as a silent MP4 - as a GIF first and
-never as audio; a video's resolutions are
+A track with no picture is offered as audio alone; a clip with no sound is
+never offered as audio, and one that is really a GIF kept as a video (X's,
+Imgur's .gifv, Giphy's, Tenor's) starts on GIF; a format whose codecs the
+site never named counts as a video by its container; a video's resolutions are
 the ones it comes in, with their real dimensions; an audio file is offered no
 higher a sample rate or bitrate than the original has. The desktop's Add
 dialog asks these questions, and choice() turns the answers into what a
@@ -61,7 +62,8 @@ class Source:
     rate: int = 0                                     # its best sound's, in Hz
     kbps: int = 0
     live: bool = False
-    animation: bool = False                           # a GIF, kept as a silent clip
+    silent: bool = False                              # no sound at all
+    animation: bool = False                           # a GIF, kept as a clip
 
     def sound(self, fmt: str = '') -> Stream | None:
         """The sound a download in that format starts from: the best - or for
@@ -92,10 +94,25 @@ def _codec(name: str) -> str:
     return name.upper() if name and name != 'none' else ''
 
 
-def _is_animation(formats: list) -> bool:
-    """A GIF posted on X: every format one of its tweet_video MP4s, which
-    have no sound at all."""
-    return bool(formats) and all('/tweet_video/' in (f.get('url') or '') for f in formats)
+# Where a clip is a GIF kept as a video, and so never has a sound: X's
+# tweet_video MP4s, Imgur's .gifv, Giphy's and Tenor's MP4s, and a GIF itself.
+GIF_MARKS = ('/tweet_video/', '.gifv', 'giphy.com/', 'tenor.com/', 'tenor.co/')
+
+
+def _gif_like(f: dict) -> bool:
+    url = (f.get('url') or '').lower().split('?')[0]
+    return (f.get('ext') in ('gif', 'gifv') or url.endswith('.gif')
+            or any(mark in url for mark in GIF_MARKS))
+
+
+def _silent(formats: list) -> bool:
+    """Nothing to hear: every format says it has no sound, as a Reddit or
+    Tumblr clip posted without one does - or every one is a GIF kept as a
+    video, which never has one whatever its codecs say."""
+    if not formats:
+        return False
+    return (all(f.get('acodec') == 'none' for f in formats)
+            or all(_gif_like(f) for f in formats))
 
 
 def _seen(f: dict) -> bool:
@@ -125,7 +142,7 @@ def source_of(item, live: bool = False) -> Source:
     info = item.info or {}
     formats = [f for f in (info.get('formats') or [])
                if f.get('ext') != 'mhtml']                     # storyboards, not video
-    source = Source(live=live, animation=_is_animation(formats))
+    source = Source(live=live, animation=bool(formats) and all(_gif_like(f) for f in formats))
     widest = {}
     unsized = False
     for f in formats:
@@ -171,22 +188,27 @@ def source_of(item, live: bool = False) -> Source:
                       or (not formats and item.kind != 'audio'))
     if formats and not source.sizes and all(f.get('vcodec') == 'none' for f in formats):
         source.picture = False
+    source.silent = source.picture and _silent(formats)
     return source
 
 
 def types(source: Source) -> list:
+    """What it can be saved as: audio alone for a sound, never audio for a
+    clip with nothing to hear, a GIF first for a GIF, and no GIF or frame
+    from a stream with no end."""
     if not source.picture:
         return [t for t in TYPES if t[0] == 'audio']
-    if source.live:                     # no end to take a GIF or a frame from
-        return [t for t in TYPES if t[0] in ('video', 'audio')]
-    if source.animation:                # nothing to hear: a GIF first
-        return [t for t in TYPES if t[0] == 'gif'] + [t for t in TYPES if t[0] in ('video', 'image')]
-    return list(TYPES)
+    offered = [t for t in TYPES if not (source.silent and t[0] == 'audio')]
+    if source.live:
+        return [t for t in offered if t[0] in ('video', 'audio')]
+    if source.animation:
+        return sorted(offered, key=lambda t: t[0] != 'gif')
+    return offered
 
 
 def first_type(source: Source, wanted: str) -> str:
-    """The type a card starts on: the one Settings remembers, but a GIF for
-    a GIF, and audio for a sound."""
+    """The type a card starts on: the one Settings remembers where the source
+    has it, but a GIF for a GIF."""
     offered = [t[0] for t in types(source)]
     if source.animation and wanted in ('video', 'audio'):
         return 'gif'
