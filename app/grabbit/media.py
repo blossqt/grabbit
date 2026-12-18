@@ -38,6 +38,45 @@ REFUSED_HINT = ('Sign in through Settings › Videos and photos › "Use cookies
                 'Firefox works best.')
 
 
+# What a site says when a post needs an account.
+SIGN_IN_SIGNS = ('403', 'forbidden', 'login', 'log in', 'sign in', 'private', 'not available in your',
+                 'requires authentication', 'nsfw', 'age-restricted', 'age restricted',
+                 'confirm your age', 'protected')
+# X shows a visitor who is not signed in nothing at all of a post marked sensitive, as if
+# it had no media: the very words a deleted post gets.
+HIDDEN_SIGNS = ('no video could be found in this tweet', 'requested tweet is unavailable')
+# A Chromium browser (Edge, Chrome) holds its cookie file shut while it runs, and newer
+# ones also seal its contents to the browser itself.
+LOCKED_SIGNS = ('could not copy chrome cookie database', 'failed to decrypt', 'app-bound',
+                'permission denied')
+BROWSER_NAMES = {'edge': 'Edge', 'chrome': 'Chrome', 'brave': 'Brave', 'opera': 'Opera',
+                 'vivaldi': 'Vivaldi', 'chromium': 'Chromium', 'firefox': 'Firefox'}
+
+
+def explain(message: str, settings) -> str:
+    """A site's refusal, or a failed sign-in, turned into something the user can act on."""
+    lowered = message.lower()
+    cookies_file = getattr(settings, 'cookies_file', '')
+    has_file = bool(cookies_file and os.path.isfile(cookies_file))
+    browser = '' if has_file else getattr(settings, 'cookies_browser', '')
+    tail = f' {REFUSED_HINT}' if REFUSED_HINT else ''
+    if browser and 'cookie' in lowered and any(sign in lowered for sign in LOCKED_SIGNS):
+        name = BROWSER_NAMES.get(browser, browser.title())
+        return (f'Grabbit could not read your sign-in from {name}: {name} keeps it locked while it '
+                f'is open. Close {name} and try again, or sign in to the site in Firefox and choose '
+                'Firefox under Settings › Videos and photos › "Use cookies from".')
+    if any(sign in lowered for sign in HIDDEN_SIGNS):
+        if not (has_file or browser):
+            return (f'{message.rstrip(".")}. X shows nothing of a post marked sensitive to someone '
+                    f'who is not signed in, so it may be that, or the post was deleted.{tail}')
+        return (f'{message.rstrip(".")}. If the post opens in your browser, it may be marked sensitive: '
+                'turn on "Display media that may contain sensitive content" in X\'s Settings › '
+                'Privacy and safety › Content you see.')
+    if not (has_file or browser) and any(sign in lowered for sign in SIGN_IN_SIGNS):
+        return f'{message.rstrip(".")}. The site refused an anonymous download.{tail}'
+    return message
+
+
 class JobCancelled(DownloadCancelled):
     """The user removed the download."""
 
@@ -312,7 +351,7 @@ def probe(url: str, settings, max_entries: int = 400, log_sink=None) -> ProbeRes
                 info = ydl.extract_info(info['url'], download=False, process=False,
                                         ie_key=info.get('ie_key'))
     except Exception as exc:
-        result.error = _clean_error(exc)
+        result.error = explain(_clean_error(exc), settings)
         return result
 
     if not isinstance(info, dict):
@@ -811,16 +850,7 @@ class MediaJob(threading.Thread):
             self._emit(self.task_id, 'error', {'message': self._explain(_clean_error(exc))})
 
     def _explain(self, message: str) -> str:
-        """Turn a site's refusal into something the user can act on."""
-        lowered = message.lower()
-        refused = any(sign in lowered for sign in (
-            '403', 'forbidden', 'login', 'sign in', 'private', 'not available in your'))
-        have_cookies = bool(getattr(self.settings, 'cookies_file', '')
-                            or getattr(self.settings, 'cookies_browser', ''))
-        if refused and not have_cookies:
-            return f'{message.rstrip(".")}. The site refused an anonymous download.' + (
-                f' {REFUSED_HINT}' if REFUSED_HINT else '')
-        return message
+        return explain(message, self.settings)
 
     def _run(self):
         params = download_params(self.settings, self.save_dir,
