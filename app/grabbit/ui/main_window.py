@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                                QProgressDialog, QPushButton, QSplitter,
-                               QToolBar, QTreeView, QVBoxLayout, QWidget)
+                               QToolBar, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, APP_VERSION, selfupdate, updates
 from ..paths import data_dir
@@ -29,6 +29,7 @@ from .suitebloom import Blossom
 from .torrent_dialog import TorrentFilesDialog
 from .transfer_model import (COL_NAME, COL_PROGRESS, ProgressDelegate, TASK_ID_ROLE,
                              TransferFilter, TransferModel)
+from .transfer_view import TransferView
 
 log = logging.getLogger(__name__)
 
@@ -304,7 +305,8 @@ class MainWindow(QMainWindow):
         self.proxy = TransferFilter(self)
         self.proxy.setSourceModel(self.model)
 
-        self.view = QTreeView()
+        self.view = TransferView(self.engine.store)
+        self.view.flower = self.blossom
         header = FittingHeader(self.view, COL_NAME, COLUMN_LEAST)
         self.view.setHeader(header)
         self.view.setModel(self.proxy)

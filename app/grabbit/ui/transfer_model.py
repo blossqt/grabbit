@@ -113,9 +113,11 @@ class TransferModel(QAbstractTableModel):
                 COL_PATH: (task.save_dir or '').lower(),
             }.get(column, '')
 
-        if role != Qt.DisplayRole:
-            return None
+        return self.words(task, column) if role == Qt.DisplayRole else None
 
+    @staticmethod
+    def words(task, column: int):
+        """What a cell shows."""
         if column == COL_NAME:
             return task.name or task.source
         if column == COL_SIZE:

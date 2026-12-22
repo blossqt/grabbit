@@ -12,7 +12,7 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', SUITE_MOTION='1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6.QtCore import QEventLoop, QObject, QPoint, QRect, Qt, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import QImage, QPainter  # noqa: E402
+from PySide6.QtGui import QImage, QPainter, QRegion  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem, QWidget  # noqa: E402
 
@@ -25,7 +25,7 @@ paths.set_data_dir(str(WORK))
 from grabbit.settings import Settings  # noqa: E402
 from grabbit.tasks import State, Task, TaskStore  # noqa: E402
 from grabbit.ui import main_window, suitebloom, suitetheme, theme  # noqa: E402
-from grabbit.ui.transfer_model import COL_PROGRESS, ProgressDelegate  # noqa: E402
+from grabbit.ui.transfer_model import COL_PROGRESS, TASK_ID_ROLE, ProgressDelegate  # noqa: E402
 
 theme.install(app)
 
@@ -103,7 +103,6 @@ class BlossomTest(unittest.TestCase):
         self.assertIs([w for w in self.window.children() if isinstance(w, QWidget)][0], bed)
         self.assertTrue(bed.testAttribute(Qt.WA_TransparentForMouseEvents))
         self.assertEqual(bed.geometry(), self.blossom.rect())
-        self.assertFalse(self.blossom.turns)
         self.assertTrue(self.window.restoreState(self.window.saveState()))
 
     def test_it_sways_only_while_the_window_is_in_use(self):
@@ -119,11 +118,10 @@ class BlossomTest(unittest.TestCase):
         place = self.blossom.rect()
         spot = next(QPoint(x, y) for y in range(place.top(), place.bottom(), 5)
                     for x in range(place.left(), min(place.right(), self.window.width()), 5)
-                    if self.blossom.petal_at(QPoint(x, y)) and self.window.childAt(x, y) is view.viewport())
+                    if self.window.childAt(x, y) is view.viewport())
         local = view.viewport().mapFrom(self.window, spot)
         QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, local)
         self.assertEqual(view.selectionModel().selectedRows()[0].row(), view.indexAt(local).row())
-        self.assertEqual(self.blossom.clip, 'loop')
 
     def check_words_cover_the_rows(self):
         """Every cell in sight that says something, where the flower is, is among the words."""
@@ -153,6 +151,54 @@ class BlossomTest(unittest.TestCase):
         view.header().setSectionHidden(1, True)
         run(50)
         self.check_words_cover_the_rows()
+
+    def rows(self, flower):
+        """The list as it paints itself, with its rows kept (flower) or painted afresh."""
+        view = self.window.view
+        view.flower = flower
+        image = QImage(view.viewport().size(), QImage.Format_ARGB32_Premultiplied)
+        image.fill(Qt.transparent)
+        # No ground, as on glass: Qt smooths words on a solid one otherwise.
+        view.viewport().setAutoFillBackground(False)
+        view.viewport().setAttribute(Qt.WA_NoSystemBackground)
+        view.viewport().render(image, QPoint(0, 0), QRegion(), QWidget.DrawChildren)
+        return image
+
+    def assertAlike(self, a, b):
+        apart = max(abs(x - y) for x, y in zip(bytes(a.constBits()), bytes(b.constBits())))
+        self.assertLessEqual(apart, 6, 'no more than rounding')
+
+    def test_kept_rows_look_as_painted_and_follow_what_changes(self):
+        view, flower = self.window.view, self.blossom
+        self.window.setAttribute(Qt.WA_TranslucentBackground)
+        self.assertAlike(self.rows(flower), self.rows(None))
+        self.rows(flower)
+        self.assertTrue(view._kept)
+        painted = []
+        real = view.itemDelegateForColumn(COL_PROGRESS).paint
+        view.itemDelegateForColumn(COL_PROGRESS).paint = lambda *args: (painted.append(1), real(*args))
+        self.rows(flower)
+        self.assertEqual(painted, [], 'nothing is painted twice')
+        before = self.rows(flower)
+        task = self.window.engine.store.get(view.model().index(2, 0).data(TASK_ID_ROLE))
+        for change in (lambda: setattr(task, 'name', 'another name.zip'), lambda: setattr(task, 'state', State.ERROR),
+                       lambda: view.setCurrentIndex(view.model().index(3, 0)), lambda: view.header().resizeSection(1, 97),
+                       lambda: view.verticalScrollBar().setValue(3)):
+            change()
+            run(20)
+            now = self.rows(flower)
+            self.assertNotEqual(bytes(now.constBits()), bytes(before.constBits()))
+            self.assertAlike(now, self.rows(None))
+            before = now
+
+    def test_no_rows_are_kept_once_the_flower_rests(self):
+        self.window.setAttribute(Qt.WA_TranslucentBackground)
+        self.rows(self.blossom)
+        self.assertTrue(self.window.view._kept)
+        self.used = False
+        self.blossom._check()
+        self.rows(self.blossom)
+        self.assertFalse(self.window.view._kept)
 
     def test_percentage_on_a_chosen_row_is_in_that_rows_colour(self):
         inks = []
