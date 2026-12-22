@@ -17,7 +17,8 @@ from PySide6.QtWidgets import QApplication
 from .suitetheme import *  # noqa: F401,F403 - the suite's look, used as theme.<name>
 from .suitetheme import ACCENT, ON_ACCENT, app_mode, glass_on, ink, is_dark, panel_css
 
-BACKDROP = str(Path(__file__).with_name('backdrop.jpg'))     # TOMOKO UJI's blossom, on Unsplash, faint behind the windows
+BACKDROP = str(Path(__file__).with_name('backdrop.jpg'))     # TOMOKO UJI's blossom, on Unsplash, faint behind the settings window
+BLOSSOM = str(Path(__file__).with_name('blossom.bloom'))     # the main window's flower (made in Hanami's build/blossoms)
 
 _DARK = {
     'window': '#1e1f22', 'base': '#17181a', 'card': '#17181a', 'alt': '#232427', 'text': '#e6e6e6',

@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSortFilterProxyModel, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QStyledItemDelegate
+from PySide6.QtWidgets import QApplication, QStyle, QStyledItemDelegate
 
 from ..tasks import (KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT, RUNNING_STATES,
                      State)
@@ -113,9 +113,11 @@ class TransferModel(QAbstractTableModel):
                 COL_PATH: (task.save_dir or '').lower(),
             }.get(column, '')
 
-        if role != Qt.DisplayRole:
-            return None
+        return self.words(task, column) if role == Qt.DisplayRole else None
 
+    @staticmethod
+    def words(task, column: int):
+        """What a cell shows."""
         if column == COL_NAME:
             return task.name or task.source
         if column == COL_SIZE:
@@ -291,7 +293,10 @@ class ProgressDelegate(QStyledItemDelegate):
         text = next((t for t in (f'{fraction * 100:.1f}%', f'{fraction * 100:.0f}%')
                      if metrics.horizontalAdvance(t) <= room), '')
         if text:
-            painter.setPen(QPen(option.palette.windowText().color()))
+            # On a chosen row, the colour the other cells write in there: the window's own text is light
+            # on the pink in dark mode.
+            painter.setPen(QPen(option.palette.highlightedText().color() if option.state & QStyle.State_Selected
+                                else option.palette.windowText().color()))
             painter.setFont(option.font)
             theme.draw_line(painter, QRectF(left, cell.y(), room, cell.height()), Qt.AlignVCenter | Qt.AlignLeft, text)
         painter.restore()

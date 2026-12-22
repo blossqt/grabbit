@@ -70,6 +70,9 @@ with counts, sortable columns, progress bars, speed and ETA, per-download
 details (files, peers, trackers, log), speed limits you can click in the status
 bar, a tray icon, drag-and-drop, and a prompt when you copy a link.
 
+A weeping cherry in pixel art sways in the top right corner, behind the window's
+contents, while the window is the one in use and the PC is on mains power.
+
 ## Rebuilding
 
 Needs Python 3.12 and about 3 GB of disk for the toolchain. From the project
@@ -328,5 +331,5 @@ the aria2 patch changes.
 
 ## Photo
 
-The cherry blossom faintly behind Grabbit's windows is a photo by TOMOKO UJI on Unsplash
+The cherry blossom faintly behind Grabbit's settings window is a photo by TOMOKO UJI on Unsplash
 (https://unsplash.com/photos/up_IHPsJvSI), used under the Unsplash License.
