@@ -36,6 +36,10 @@ class TransferView(QTreeView):
             self._hover = QPersistentModelIndex()
         return done
 
+    def hideEvent(self, event) -> None:
+        self._kept.clear()
+        super().hideEvent(event)
+
     def paintEvent(self, event) -> None:
         self._look = None
         # On a window that isn't glass, words are smoothed otherwise than on a kept picture.
@@ -74,7 +78,7 @@ class TransferView(QTreeView):
             super().drawRow(painter, option, index)
             return
         says = self.model().sourceModel().words
-        key = (self._look, option.rect.height(), option.features.value, task.state, task.kind,
+        key = (self._look, option.rect.height(), row & 1, task.state, task.kind,
                str((task.media or {}).get('quality', '')), tuple(says(task, column) for column in self._columns))
         left, right = self._span
         # Kept in whole pixels of the screen: at 125% a row's edges fall between them, here and there differently.

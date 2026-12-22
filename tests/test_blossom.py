@@ -12,7 +12,7 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', SUITE_MOTION='1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6.QtCore import QEventLoop, QObject, QPoint, QRect, Qt, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import QImage, QPainter, QRegion  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QRegion  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem, QWidget  # noqa: E402
 
@@ -191,6 +191,18 @@ class BlossomTest(unittest.TestCase):
             self.assertAlike(now, self.rows(None))
             before = now
 
+    def test_kept_rows_keep_their_stripes(self):
+        view = self.window.view
+        self.window.setAttribute(Qt.WA_TranslucentBackground)
+        palette = view.palette()
+        palette.setColor(QPalette.AlternateBase, QColor(255, 0, 0, 80))
+        view.setPalette(palette)
+        for task in self.window.engine.store:
+            task.name, task.added_at, task.total, task.done = 'the same.zip', 1_700_000_000, 1, 1
+        self.assertAlike(self.rows(self.blossom), self.rows(None))
+        self.window.model.remove_task(view.model().index(0, 0).data(TASK_ID_ROLE))
+        self.assertAlike(self.rows(self.blossom), self.rows(None))
+
     def test_no_rows_are_kept_once_the_flower_rests(self):
         self.window.setAttribute(Qt.WA_TranslucentBackground)
         self.rows(self.blossom)
@@ -199,6 +211,11 @@ class BlossomTest(unittest.TestCase):
         self.blossom._check()
         self.rows(self.blossom)
         self.assertFalse(self.window.view._kept)
+        self.used = True
+        self.blossom._check()
+        self.rows(self.blossom)
+        self.window.hide()
+        self.assertFalse(self.window.view._kept, 'nor in the tray')
 
     def test_percentage_on_a_chosen_row_is_in_that_rows_colour(self):
         inks = []
