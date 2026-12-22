@@ -197,6 +197,11 @@ def main(argv=None) -> int:
         window.show()
     server = SingleInstanceServer(window)
     app.aboutToQuit.connect(server.close)
+    # Progress is otherwise saved only now and then (tasks.py), and signing out of
+    # Windows need not close the window first.
+    app.aboutToQuit.connect(lambda: engine.store.save(force=True))
+    app.aboutToQuit.connect(engine.release_jobs)
+    app.commitDataRequest.connect(lambda _: engine.store.save(force=True))
     window.after_start(updated=switches.get('--updated') or '',
                        update_marker=switches.get('--update-marker') or '',
                        update_failed=switches.get('--update-failed') or '',

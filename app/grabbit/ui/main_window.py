@@ -1,5 +1,6 @@
 """The main window: toolbar, filters, transfer list, details and tray icon."""
 
+import contextlib
 import logging
 import os
 import threading
@@ -50,6 +51,16 @@ KIND_FILTERS = [
     ('image', 'Photos', 'image'),
     ('file', 'Files', 'file'),
 ]
+
+
+@contextlib.contextmanager
+def _freed(dialog):
+    """A window that goes once its answers have been read: parented to this one,
+    it would otherwise stay in memory, cards and pictures and all, until Grabbit quits."""
+    try:
+        yield dialog
+    finally:
+        getattr(dialog, 'dispose', dialog.deleteLater)()
 
 
 class MainWindow(QMainWindow):
@@ -468,15 +479,15 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, APP_NAME, f'Could not read the torrent metadata: {exc}')
                 continue
             self._settle()
-            dialog = TorrentFilesDialog(meta, None, task.save_dir or self.settings.download_dir,
-                                        self.settings.recent_dirs, parent=self)
-            if dialog.exec() == QDialog.Accepted:
-                folder = dialog.save_dir() or task.save_dir
-                self.settings.remember_dir(folder)
-                self.settings.save()
-                self.engine.start_torrent_from_metadata(task, dialog.selected_indexes(), folder)
-            else:
-                self.engine.pause([task_id])
+            with _freed(TorrentFilesDialog(meta, None, task.save_dir or self.settings.download_dir,
+                                           self.settings.recent_dirs, parent=self)) as dialog:
+                if dialog.exec() == QDialog.Accepted:
+                    folder = dialog.save_dir() or task.save_dir
+                    self.settings.remember_dir(folder)
+                    self.settings.save()
+                    self.engine.start_torrent_from_metadata(task, dialog.selected_indexes(), folder)
+                else:
+                    self.engine.pause([task_id])
 
     # ----------------------------------------------------------- user actions
     def _settle(self):
@@ -500,11 +511,11 @@ class MainWindow(QMainWindow):
             if extract_links(clipboard or ''):
                 clipboard_text = clipboard.strip()
         self._covered_by_add()
-        dialog = AddDialog(self.settings, self, text or clipboard_text)
-        if dialog.exec() == QDialog.Accepted:
-            self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
-            self.settings.remember_dir(dialog.save_dir)
-            self.settings.save()
+        with _freed(AddDialog(self.settings, self, text or clipboard_text)) as dialog:
+            if dialog.exec() == QDialog.Accepted:
+                self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
+                self.settings.remember_dir(dialog.save_dir)
+                self.settings.save()
 
     def open_torrent_file(self):
         paths, _ = QFileDialog.getOpenFileNames(self, 'Open torrent files', self.settings.download_dir,
@@ -512,11 +523,11 @@ class MainWindow(QMainWindow):
         if not paths:
             return
         self._covered_by_add()
-        dialog = AddDialog(self.settings, self)
-        for path in paths:
-            dialog.add_torrent_file(path)
-        if dialog.exec() == QDialog.Accepted:
-            self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
+        with _freed(AddDialog(self.settings, self)) as dialog:
+            for path in paths:
+                dialog.add_torrent_file(path)
+            if dialog.exec() == QDialog.Accepted:
+                self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
 
     def _run_requests(self, requests, save_dir: str, start: bool):
         added = 0
@@ -596,17 +607,18 @@ class MainWindow(QMainWindow):
 
     def open_settings(self):
         self._settle()
-        dialog = SettingsDialog(self.settings, self)
-        if dialog.exec() != QDialog.Accepted:
-            return
+        with _freed(SettingsDialog(self.settings, self)) as dialog:
+            if dialog.exec() != QDialog.Accepted:
+                return
+            restart_needed, check_now = dialog.restart_needed, dialog.check_now_requested
         theme.apply_theme(QApplication.instance(), self.settings.theme)
         icons.clear_cache()
         self.engine.apply_settings()
-        if dialog.restart_needed:
+        if restart_needed:
             QMessageBox.information(
                 self, APP_NAME,
                 'BitTorrent, proxy and advanced settings apply after Grabbit restarts.')
-        if dialog.check_now_requested:
+        if check_now:
             self.check_for_updates(True)
 
     def show_about(self):
@@ -1051,13 +1063,13 @@ class MainWindow(QMainWindow):
             links.extend(extract_links(mime.text()))
         if torrents:
             self._covered_by_add()
-            dialog = AddDialog(self.settings, self)
-            for path in torrents:
-                dialog.add_torrent_file(path)
-            if links:
-                dialog.input.setPlainText('\n'.join(links))
-            if dialog.exec() == QDialog.Accepted:
-                self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
+            with _freed(AddDialog(self.settings, self)) as dialog:
+                for path in torrents:
+                    dialog.add_torrent_file(path)
+                if links:
+                    dialog.input.setPlainText('\n'.join(links))
+                if dialog.exec() == QDialog.Accepted:
+                    self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
         elif links:
             self.open_add_dialog('\n'.join(dict.fromkeys(links)))
         event.acceptProposedAction()
@@ -1073,11 +1085,11 @@ class MainWindow(QMainWindow):
         self._restore_window()
         if torrents:
             self._covered_by_add()
-            dialog = AddDialog(self.settings, self)
-            for path in torrents:
-                dialog.add_torrent_file(path)
-            if dialog.exec() == QDialog.Accepted:
-                self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
+            with _freed(AddDialog(self.settings, self)) as dialog:
+                for path in torrents:
+                    dialog.add_torrent_file(path)
+                if dialog.exec() == QDialog.Accepted:
+                    self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
         if magnets or others:
             self.open_add_dialog('\n'.join(magnets + others))
 

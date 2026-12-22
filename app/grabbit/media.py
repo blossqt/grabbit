@@ -7,30 +7,40 @@ downloads, through Aria2BridgeFD. Fragmented streams (HLS/DASH) stay with
 yt-dlp's own downloader, which knows how to reassemble them.
 """
 
+import contextlib
+import gc
+import glob
 import itertools
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
 
 from yt_dlp import YoutubeDL
+from yt_dlp.downloader import get_suitable_downloader
 from yt_dlp.downloader.common import FileDownloader
+from yt_dlp.downloader.external import ExternalFD
+from yt_dlp.downloader.fragment import FragmentFD
 from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
 from yt_dlp.postprocessor.ffmpeg import FFmpegVideoRemuxerPP, resolve_mapping
-from yt_dlp.utils import (DownloadCancelled, PostProcessingError, determine_protocol,
+from yt_dlp.utils import (DownloadCancelled, DownloadError, PostProcessingError, determine_protocol,
                           prepend_extension, replace_extension, traverse_obj)
 
 from . import extractors
 from .mediaitems import MediaItem, ProbeResult
 from .paths import find_tool
+from .tasks import INFO_FRESH_SECONDS
 from .util import CREATE_NO_WINDOW, safe_filename, site_name, unique_path
 
 log = logging.getLogger(__name__)
 
 PROBE_TIMEOUT = 120
-INFO_FRESH_SECONDS = 3600  # media URLs go stale; re-extract after an hour
+# What yt-dlp's own downloader reads at a time. Fixed, not grown to suit the connection
+# (it reaches 4 MiB), so a speed limit that arrives mid-download is kept to smoothly.
+BLOCK = 128 * 1024
 
 # What to suggest when a site refuses an anonymous download. The phone, which
 # has no cookies to offer, clears it (grabbit_mobile/engine.py).
@@ -79,10 +89,6 @@ def explain(message: str, settings) -> str:
 
 class JobCancelled(DownloadCancelled):
     """The user removed the download."""
-
-
-class JobPaused(DownloadCancelled):
-    """The user paused a download that cannot be paused in place."""
 
 
 # --------------------------------------------------------------------------- yt-dlp setup
@@ -534,6 +540,83 @@ def _clean_error(exc: Exception) -> str:
 
 # --------------------------------------------------------------------------- downloading
 
+def _pieces(name: str) -> list:
+    """What yt-dlp keeps beside the .part of a file that comes in fragments."""
+    return [name + '.ytdl', *glob.glob(glob.escape(name + '.part') + '-Frag*')]
+
+
+def _start_over(name: str) -> None:
+    """Remove what an earlier attempt left of a file that comes in fragments. yt-dlp
+    cannot be trusted to carry one on: its note of how many it has can run ahead, keys
+    and byte ranges are worked out afresh from where it resumes, and some kinds of
+    stream start again on the end of the old file. (A pause within a session never
+    gets here: the download waits where it is, MediaJob._hold.)"""
+    for path in [name + '.part', *_pieces(name)]:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise DownloadError(f'Could not start {os.path.basename(name)} over ({exc.strerror}). '
+                                'Close whatever has it open, then try again.') from exc
+
+
+_SKIPPED = re.compile(r'Skipping fragment \d+ \.\.\.$')
+_being_written: dict = {}       # file -> the job writing it
+_writing_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _writing(name: str, job):
+    """Keep a file to one job while it is fetched: the same video twice, at two qualities,
+    has one name, and the second would clear away the first one's parts (_start_over)."""
+    key = os.path.normcase(os.path.abspath(name))
+    patience = time.monotonic() + 10
+    while True:
+        with _writing_lock:
+            other = _being_written.get(key)
+            if other is None:
+                _being_written[key] = job
+                break
+        if not other.cancelled:
+            raise DownloadError(f'{os.path.basename(name)} is already being downloaded. '
+                                'Try again once that is done.')
+        if time.monotonic() > patience:         # FFmpeg goes on to the end by itself
+            raise DownloadError(f'The {os.path.basename(name)} removed before is still being '
+                                'stopped. Try again shortly.')
+        job.check_interrupts()
+        time.sleep(0.05)            # removed, and about to let go of it
+    try:
+        yield
+    finally:
+        with _writing_lock:
+            del _being_written[key]
+
+
+class _Pace:
+    """One speed limit for all that yt-dlp fetches itself, whichever job and
+    thread fetched it. yt-dlp's own 'ratelimit' holds each of the eight fragment
+    threads to the whole limit, and they work from a copy of the settings made
+    as the download starts, so a limit changed later never reaches them."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._due = 0.0
+
+    def book(self, size: int, rate: float) -> float:
+        """Count size bytes at rate bytes/s; the monotonic time to go on at."""
+        with self._lock:
+            self._due = max(self._due, time.monotonic()) + size / rate
+            return self._due
+
+    def clear(self):
+        with self._lock:
+            self._due = 0.0
+
+
+_pace = _Pace()
+
+
 class Aria2BridgeFD(FileDownloader):
     """A yt-dlp downloader that hands the URL to Grabbit's aria2 instance."""
 
@@ -541,6 +624,13 @@ class Aria2BridgeFD(FileDownloader):
 
     def real_download(self, filename, info_dict):
         job = self.ydl.grabbit_job
+        job.aria2_owns = True           # its pauses and its speed limit are aria2's to keep
+        try:
+            return self._by_aria2(job, filename, info_dict)
+        finally:
+            job.aria2_owns = False
+
+    def _by_aria2(self, job, filename, info_dict):
         tmpfilename = self.temp_name(filename)
         folder = os.path.dirname(os.path.abspath(tmpfilename)) or '.'
         os.makedirs(folder, exist_ok=True)
@@ -660,6 +750,14 @@ class GrabbitYDL(YoutubeDL):
 
     grabbit_job = None
 
+    def to_screen(self, message, *args, **kwargs):
+        super().to_screen(message, *args, **kwargs)
+        # yt-dlp leaves out a fragment the site no longer has and carries on. After a pause
+        # that is more likely an address gone stale, and all the rest with it.
+        job = self.grabbit_job
+        if job is not None and job.was_paused and _SKIPPED.search(str(message)):
+            raise DownloadError('Part of it can no longer be fetched')
+
     def add_post_processor(self, pp, when='post_process'):
         # yt-dlp's own, made never to fail a download that is already saved.
         if type(pp) is EmbedThumbnailPP:
@@ -688,7 +786,28 @@ class GrabbitYDL(YoutubeDL):
                 if new_info.get('http_headers') is None:
                     new_info['http_headers'] = self._calc_headers(new_info)
                 return downloader.download(name, new_info, subtitle)
-        return super().dl(name, info, subtitle=subtitle, test=test)
+        if job is None or test:
+            return super().dl(name, info, subtitle=subtitle, test=test)
+        fd = get_suitable_downloader(dict(info), self.params, to_stdout=name == '-')
+        try:
+            if fd is not None and issubclass(fd, ExternalFD):     # FFmpeg: live streams
+                job.check_interrupts()          # paused before it started: not yet
+                job.ffmpeg_takes_over()
+            elif fd is not None and issubclass(fd, FragmentFD):
+                with _writing(name, job):
+                    _start_over(name)
+                    try:
+                        return super().dl(name, info, subtitle=subtitle, test=test)
+                    finally:
+                        # Removed: each thread may have begun one more fragment since
+                        # task_paths listed them. They have all ended by here.
+                        if job.cancelled:
+                            for path in _pieces(name):
+                                with contextlib.suppress(OSError):
+                                    os.remove(path)
+            return super().dl(name, info, subtitle=subtitle, test=test)
+        finally:
+            job.unpausable = False
 
 
 class _RecordFormats(PostProcessor):
@@ -721,6 +840,8 @@ _PP_NOTES = {
 class MediaJob(threading.Thread):
     """Downloads one media item with yt-dlp, reporting progress as events."""
 
+    stopping = False        # a paused video waits where it is (a GIF's job stops: gifs.py)
+
     def __init__(self, task, settings, callbacks):
         super().__init__(daemon=True, name=f'media-{task.id}')
         self.task_id = task.id
@@ -734,8 +855,15 @@ class MediaJob(threading.Thread):
         self._aria2_add = callbacks['aria2_add']  # (task_id, url, options) -> gid
         self._aria2_status = callbacks['aria2_status']
         self._aria2_control = callbacks['aria2_control']  # (gid, action)
+        self._limit = callbacks.get('limit') or (lambda: 0)  # () -> KiB/s, 0: none
         self.cancelled = False
         self.paused = False
+        self.was_paused = False
+        self._reported = ''         # the last error yt-dlp gave
+        self.unpausable = False     # FFmpeg is fetching, which nothing here can hold
+        self.aria2_owns = False     # the part being fetched now is aria2's
+        self._counted: dict = {}    # file -> bytes already counted against the limit
+        self._count_lock = threading.Lock()
         self.parts: dict = {}
         self.expected_sizes: list = []
         self.part_count = 1
@@ -771,10 +899,22 @@ class MediaJob(threading.Thread):
                     raise JobCancelled('removed')
                 self._aria2_control(gid, 'unpause')
             else:
-                raise JobPaused('paused')
+                self._hold()
+
+    def _hold(self):
+        """Keep this thread where it is while paused. Nothing is closed, so nothing has
+        to be carried on from what is on disk. Cancelling, and quitting, let it go."""
+        while self.paused and not self.cancelled:
+            time.sleep(0.1)
+        if self.cancelled:
+            raise JobCancelled('removed')
+
+    def ffmpeg_takes_over(self):
+        self.unpausable = True
+        self._emit(self.task_id, 'unpausable', {})
 
     def pause(self):
-        self.paused = True
+        self.paused = self.was_paused = True
 
     def resume(self):
         self.paused = False
@@ -792,8 +932,6 @@ class MediaJob(threading.Thread):
     def _progress_hook(self, status):
         if self.cancelled:
             raise JobCancelled('removed')
-        if self.paused and not self.use_aria2:
-            raise JobPaused('paused')
         state = status.get('status')
         name = status.get('filename') or status.get('tmpfilename') or 'part'
         if name not in self.parts and status.get('filename') and state == 'downloading':
@@ -826,6 +964,32 @@ class MediaJob(threading.Thread):
                 'note': f'Downloading part {min(len(self.parts), self.part_count)} of {self.part_count}'
                         if self.part_count > 1 else '',
             })
+        # yt-dlp's own downloads (fragments, impersonated sites) are limited and paused
+        # from here, on each thread as it reports; aria2's by aria2 (check_interrupts).
+        if not self.aria2_owns:
+            if state == 'downloading':
+                self._keep_to_limit(name, status.get('downloaded_bytes') or 0)
+            self._hold()
+
+    def _keep_to_limit(self, name: str, done: int):
+        """Hold this download thread back until what it just read fits the limit."""
+        with self._count_lock:
+            # The first report of a file may include what an earlier run saved.
+            new = done - self._counted.get(name, done)
+            self._counted[name] = done
+        kib = self._limit()
+        if new <= 0 or not kib:
+            return
+        until = _pace.book(new, kib * 1024)
+        while (wait := until - time.monotonic()) > 0:
+            if self.cancelled:
+                raise JobCancelled('removed')
+            if self.paused:
+                return
+            if self._limit() != kib:
+                _pace.clear()           # what was owed was owed at the old limit
+                return
+            time.sleep(min(0.1, wait))
 
     def _pp_hook(self, status):
         if self.cancelled:
@@ -836,18 +1000,37 @@ class MediaJob(threading.Thread):
 
     def _log(self, message):
         self._emit(self.task_id, 'log', {'message': message})
+        if message.startswith('ERROR: '):
+            self._reported = message
+        if message.startswith('Warning: ') and 'extraction will be delegated to' in message:
+            self.ffmpeg_takes_over()
 
     # ------------------------------------------------------------ main body
     def run(self):
+        ended = None
         try:
             self._run()
         except JobCancelled:
-            self._emit(self.task_id, 'cancelled', {})
-        except JobPaused:
-            self._emit(self.task_id, 'paused', {})
+            ended = 'cancelled', {}
         except Exception as exc:
-            log.exception('media job failed')
-            self._emit(self.task_id, 'error', {'message': self._explain(_clean_error(exc))})
+            if self.cancelled:
+                ended = 'cancelled', {}
+            else:
+                log.exception('media job failed')
+                # With fragments that fail, yt-dlp closes the file under its own writer and
+                # what arrives here is that; what went wrong is what it reported before.
+                if isinstance(exc, ValueError) and self._reported:
+                    exc = RuntimeError(self._reported)
+                message = self._explain(_clean_error(exc))
+                if self.was_paused:
+                    message = (f'Could not carry on after the pause: {message.rstrip(".")}. '
+                               'Resume to try again.')
+                ended = 'error', {'message': message}
+        if ended:
+            # An exception's traceback holds on to yt-dlp's open .part, which Windows will
+            # then neither remove nor rename: let go of it before anyone tries.
+            gc.collect()
+            self._emit(self.task_id, *ended)
 
     def _explain(self, message: str) -> str:
         return explain(message, self.settings)
@@ -858,13 +1041,16 @@ class MediaJob(threading.Thread):
                                  self.media)
         params['progress_hooks'] = [self._progress_hook]
         params['postprocessor_hooks'] = [self._pp_hook]
+        params.update(buffersize=BLOCK, noresizebuffer=True)
         ydl = make_ydl(self.settings, params, self._log)
         ydl.grabbit_job = self
         ydl.add_post_processor(_RecordFormats(self), when='before_dl')
 
         with ydl:
             info = self._fetch_info(ydl)
-            self.check_interrupts()
+            while self.paused or self.cancelled:
+                self.check_interrupts()
+                info = self._fetch_info(ydl)        # its addresses may have aged meanwhile
             if self.media.get('quality') == 'frame':
                 self._save_frame(ydl, info)
                 return

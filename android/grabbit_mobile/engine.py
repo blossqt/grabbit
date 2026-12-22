@@ -21,7 +21,7 @@ from grabbit import analyze as analyze_mod
 from grabbit import ondisk
 from grabbit.aria2rpc import Aria2Error, Aria2Process
 from grabbit.tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
-                           FINISHED_STATES, State, Task, TaskStore, note_file, task_paths)
+                           CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, task_paths)
 from grabbit.torrentmeta import parse_torrent, select_file_spec
 from grabbit.util import human_size, ipv6_available, safe_filename
 
@@ -602,41 +602,52 @@ class MobileEngine:
 
     # ---------------------------------------------------------- media jobs
     def _queue_media(self, task: Task):
-        if self.held:
-            self._held.add(task.id)
-            task.state = State.QUEUED
-            task.progress_note = WIFI_NOTE
-            return
-        if task.id not in self._media_queue and task.id not in self._media_jobs:
-            self._media_queue.append(task.id)
-        self._pump_media()
+        with self._lock:
+            if self.held:
+                self._held.add(task.id)
+                task.state = State.QUEUED
+                task.progress_note = WIFI_NOTE
+                return
+            if task.id not in self._media_queue and task.id not in self._media_jobs:
+                self._media_queue.append(task.id)
+            self._pump_media()
+
+    def _media_full(self) -> bool:
+        # A paused job waits where it is (MediaJob._hold), and takes up no room.
+        return sum(1 for job in self._media_jobs.values() if not job.paused) >= self.at_once()
 
     def _pump_media(self):
-        limit = self.at_once()
-        while self._media_queue and len(self._media_jobs) < limit:
-            task_id = self._media_queue.pop(0)
-            task = self.store.get(task_id)
-            if not task or task.state in FINISHED_STATES or task.state == State.PAUSED:
-                continue
-            # Here rather than at the top: it brings yt-dlp, which the app is
-            # quicker to open without (main.py loads it just after).
-            from grabbit import media
-            from grabbit.media import MediaJob
-            # A refusal's advice points at the desktop's options, which have no
-            # counterpart here.
-            media.REFUSED_HINT = ''
-            job = MediaJob(task, self.settings, {
-                'emit': self._on_media_event,
-                'aria2_add': self._media_add,
-                'aria2_status': self._media_status,
-                'aria2_control': self._media_control,
-            })
-            self._media_jobs[task_id] = job
-            task.state = State.EXTRACTING
-            task.progress_note = ''
-            self.store.mark_dirty()
-            job.start()
-        self.on_change()
+        with self._lock:
+            while self._media_queue and not self._media_full():
+                task_id = self._media_queue.pop(0)
+                task = self.store.get(task_id)
+                if not task or task.state in FINISHED_STATES or task.state == State.PAUSED:
+                    continue
+                job = self._media_jobs.get(task_id)
+                if job:                 # resumed while the slots were full: its turn now
+                    job.resume()
+                    task.state = State.DOWNLOADING
+                    task.progress_note = ''
+                    continue
+                # Here rather than at the top: it brings yt-dlp, which the app is
+                # quicker to open without (main.py loads it just after).
+                from grabbit import media
+                from grabbit.media import MediaJob
+                # A refusal's advice points at the desktop's options, which have no
+                # counterpart here.
+                media.REFUSED_HINT = ''
+                job = MediaJob(task, self.settings, {
+                    'emit': self._on_media_event,
+                    'aria2_add': self._media_add,
+                    'aria2_status': self._media_status,
+                    'aria2_control': self._media_control,
+                })
+                self._media_jobs[task_id] = job
+                task.state = State.EXTRACTING
+                task.progress_note = ''
+                self.store.mark_dirty()
+                job.start()
+            self.on_change()
 
     def _media_add(self, task_id: str, url: str, options: dict) -> str:
         gid = self.client.call('aria2.addUri', [url], options)
@@ -665,58 +676,71 @@ class MobileEngine:
             self._media_gids.pop(gid, None)
 
     def _on_media_event(self, task_id: str, event: str, payload):
-        task = self.store.get(task_id)
-        if not task:
-            return
-        payload = payload or {}
-        if event == 'progress':
-            task.done = payload.get('done', task.done)
-            task.total = payload.get('total', task.total) or task.total
-            task.down_speed = int(payload.get('speed') or 0)
-            task.eta = payload.get('eta')
-            task.progress_note = payload.get('note', '')
-            task.state = State.DOWNLOADING
-        elif event == 'state':
-            task.state = payload.get('state', task.state)
-            task.progress_note = payload.get('note', '')
-        elif event == 'log':
-            task.add_log(payload.get('message', ''))
-        elif event == 'file':
-            note_file(task, payload.get('path', ''))
-        elif event == 'finished':
-            task.state = State.COMPLETED
-            task.file_path = payload.get('filepath', '')
-            task.name = os.path.basename(task.file_path) or task.name
-            size = payload.get('size') or 0
-            task.total = task.done = size or task.total
-            task.completed_at = time.time()
-            task.down_speed = 0
-            task.progress_note = ''       # "Merging…" and the like are over
-            self._finish_media(task_id)
-        elif event == 'error':
-            message = payload.get('message', 'download failed')
-            task.down_speed = 0
-            wait = self._retry_wait(task, message)
-            if wait is None:
-                task.state = State.ERROR
-                task.error = message
-            else:
-                task.state = State.QUEUED
-                task.error = ''
-                task.progress_note = f'Trying again in {int(wait)} s'
-                task.add_log(f'{message}. Trying again in {int(wait)} s')
-                self._retry_at[task_id] = time.monotonic() + wait
-            self._finish_media(task_id)
-        elif event in ('paused', 'cancelled'):
-            if event == 'paused':
-                if task_id in self._held:
-                    task.state = State.QUEUED           # Wi-Fi only, not the person
-                    task.progress_note = WIFI_NOTE
+        with self._lock:
+            task = self.store.get(task_id)
+            if not task:
+                if event in ('finished', 'error', 'paused', 'cancelled'):
+                    self._finish_media(task_id)     # removed: its slot is free again
+                return
+            payload = payload or {}
+            # Events already on their way when it was paused or held must not undo that.
+            if event in ('progress', 'state') and task.state in (State.PAUSED, State.QUEUED):
+                return
+            if event == 'progress':
+                task.done = payload.get('done', task.done)
+                task.total = payload.get('total', task.total) or task.total
+                task.down_speed = int(payload.get('speed') or 0)
+                task.eta = payload.get('eta')
+                task.progress_note = payload.get('note', '')
+                task.state = State.DOWNLOADING
+            elif event == 'state':
+                task.state = payload.get('state', task.state)
+                task.progress_note = payload.get('note', '')
+            elif event == 'log':
+                task.add_log(payload.get('message', ''))
+            elif event == 'file':
+                note_file(task, payload.get('path', ''))
+            elif event == 'finished':
+                task.state = State.COMPLETED
+                task.file_path = payload.get('filepath', '')
+                task.name = os.path.basename(task.file_path) or task.name
+                size = payload.get('size') or 0
+                task.total = task.done = size or task.total
+                task.completed_at = time.time()
+                task.down_speed = 0
+                task.progress_note = ''       # "Merging…" and the like are over
+                self._finish_media(task_id)
+            elif event == 'error':
+                message = payload.get('message', 'download failed')
+                task.down_speed = 0
+                wait = self._retry_wait(task, message)
+                if wait is None:
+                    task.state = State.ERROR
+                    task.error = message
                 else:
-                    task.state = State.PAUSED
-            self._finish_media(task_id)
-        self.store.mark_dirty()
-        self.on_change()
+                    task.state = State.QUEUED
+                    task.error = ''
+                    task.progress_note = f'Trying again in {int(wait)} s'
+                    task.add_log(f'{message}. Trying again in {int(wait)} s')
+                    self._retry_at[task_id] = time.monotonic() + wait
+                self._finish_media(task_id)
+            elif event == 'unpausable':
+                task.state = State.DOWNLOADING         # FFmpeg is fetching it, paused or not
+                task.progress_note = CANT_PAUSE_NOTE
+                self._held.discard(task_id)
+                job = self._media_jobs.get(task_id)
+                if job:
+                    job.resume()
+            elif event in ('paused', 'cancelled'):
+                if event == 'paused':
+                    if task_id in self._held:
+                        task.state = State.QUEUED           # Wi-Fi only, not the person
+                        task.progress_note = WIFI_NOTE
+                    else:
+                        task.state = State.PAUSED
+                self._finish_media(task_id)
+            self.store.mark_dirty()
+            self.on_change()
 
     def _finish_media(self, task_id: str):
         self._media_jobs.pop(task_id, None)
@@ -805,9 +829,12 @@ class MobileEngine:
         self.on_change()
 
     def _hold_task(self, task: Task):
+        job = self._media_jobs.get(task.id)
+        if job and job.unpausable:
+            task.progress_note = CANT_PAUSE_NOTE
+            return
         self._held.add(task.id)
         if task.kind == KIND_MEDIA:
-            job = self._media_jobs.get(task.id)
             if job:
                 job.pause()
             if task.id in self._media_queue:
@@ -825,9 +852,8 @@ class MobileEngine:
     def _release_task(self, task: Task):
         task.progress_note = ''
         if task.kind == KIND_MEDIA:
-            job = self._media_jobs.get(task.id)
-            if job:
-                job.resume()
+            if task.id in self._media_jobs:
+                self._let_go_on(task)
             else:
                 task.state = State.QUEUED
                 self._queue_media(task)
@@ -836,6 +862,16 @@ class MobileEngine:
                 self.client.call('aria2.unpause', task.gid)
             except Aria2Error:
                 pass
+
+    def _let_go_on(self, task: Task):
+        """A paused video's job is still there: it goes on now, or waits for a slot."""
+        if self._media_full():
+            task.state = State.QUEUED
+            if task.id not in self._media_queue:
+                self._media_queue.append(task.id)
+        else:
+            self._media_jobs[task.id].resume()
+            task.state = State.DOWNLOADING
 
     # -------------------------------------------------------------- polling
     def _poll_loop(self):
@@ -982,58 +1018,64 @@ class MobileEngine:
 
     # ------------------------------------------------------------- commands
     def pause(self, task_ids):
-        for task_id in task_ids:
-            task = self.store.get(task_id)
-            if not task or task.state in (State.PAUSED, State.COMPLETED):
-                continue
-            self._retry_at.pop(task_id, None)
-            self._held.discard(task_id)
-            task.progress_note = ''
-            if task.kind == KIND_MEDIA:
-                job = self._media_jobs.get(task_id)
-                if job:
-                    job.pause()
-                task.state = State.PAUSED
-            elif task.gid:
-                try:
-                    self.client.call('aria2.forcePause', task.gid)
-                except Aria2Error:
-                    pass
-                task.state = State.PAUSED
-            elif task_id in self._looks:
-                task.state = State.PAUSED   # handed to aria2 paused once the look is done
-            task.down_speed = task.up_speed = 0
-            task.eta = None
-        self.store.mark_dirty()
-        self.on_change()
+        with self._lock:
+            for task_id in task_ids:
+                task = self.store.get(task_id)
+                if not task or task.state in (State.PAUSED, State.COMPLETED):
+                    continue
+                self._retry_at.pop(task_id, None)
+                self._held.discard(task_id)
+                task.progress_note = ''
+                if task.kind == KIND_MEDIA:
+                    job = self._media_jobs.get(task_id)
+                    if job and job.unpausable:
+                        task.progress_note = CANT_PAUSE_NOTE
+                        continue
+                    if job:
+                        job.pause()
+                    if task_id in self._media_queue:
+                        self._media_queue.remove(task_id)
+                    task.state = State.PAUSED
+                elif task.gid:
+                    try:
+                        self.client.call('aria2.forcePause', task.gid)
+                    except Aria2Error:
+                        pass
+                    task.state = State.PAUSED
+                elif task_id in self._looks:
+                    task.state = State.PAUSED   # handed to aria2 paused once the look is done
+                task.down_speed = task.up_speed = 0
+                task.eta = None
+            self.store.mark_dirty()
+            self._pump_media()                  # a paused video leaves its slot
+            self.on_change()
 
     def resume(self, task_ids):
-        for task_id in task_ids:
-            task = self.store.get(task_id)
-            if not task or task.state not in (State.PAUSED, State.ERROR):
-                continue
-            task.error = ''
-            if task.kind == KIND_MEDIA:
-                task.media['retries'] = 0          # a fresh start, by hand
-            if self.held:
-                # Started by hand, off Wi-Fi: it goes with the rest once it may.
-                self._held.add(task_id)
-                task.state = State.QUEUED
-                task.progress_note = WIFI_NOTE
-                continue
-            if task.kind == KIND_MEDIA:
-                job = self._media_jobs.get(task_id)
-                if job:
-                    job.resume()
-                    task.state = State.DOWNLOADING
+        with self._lock:
+            for task_id in task_ids:
+                task = self.store.get(task_id)
+                if not task or task.state not in (State.PAUSED, State.ERROR):
+                    continue
+                task.error = ''
+                if task.kind == KIND_MEDIA:
+                    task.media['retries'] = 0          # a fresh start, by hand
+                if self.held:
+                    # Started by hand, off Wi-Fi: it goes with the rest once it may.
+                    self._held.add(task_id)
+                    task.state = State.QUEUED
+                    task.progress_note = WIFI_NOTE
+                    continue
+                if task.kind == KIND_MEDIA:
+                    if task_id in self._media_jobs:
+                        self._let_go_on(task)
+                    else:
+                        task.state = State.QUEUED
+                        self._queue_media(task)
                 else:
                     task.state = State.QUEUED
-                    self._queue_media(task)
-            else:
-                task.state = State.QUEUED
-                self._carry_on(task)
-        self.store.mark_dirty()
-        self.on_change()
+                    self._carry_on(task)
+            self.store.mark_dirty()
+            self.on_change()
 
     def _carry_on(self, task: Task):
         """Set a stopped download going in aria2 again: unpaused, or - when

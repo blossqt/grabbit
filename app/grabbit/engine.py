@@ -9,6 +9,7 @@ import base64
 import functools
 import logging
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -18,7 +19,7 @@ from . import ondisk
 from .aria2rpc import Aria2Client, Aria2Error, Aria2Process
 from .paths import find_tool, logs_dir, torrents_dir
 from .tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
-                    BUSY_STATES, FINISHED_STATES, State, Task, TaskStore, note_file, task_paths)
+                    BUSY_STATES, CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, task_paths)
 from .torrentmeta import parse_magnet, parse_torrent, select_file_spec
 from .util import ipv6_available, safe_filename, send_to_recycle_bin, site_name, unique_path
 
@@ -39,6 +40,12 @@ DEFAULT_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
 
 POLL_MS = 1000           # ms between looks at aria2 while something downloads or seeds
 POLL_IDLE_MS = 5000      # and while nothing does
+
+# What a poll can change in a task: what is stored and worth saving at once, the counts
+# (saved now and then), and what is only shown.
+KEPT = ('state', 'error', 'gid', 'info_hash', 'torrent_file', 'name', 'file_path', 'completed_at')
+COUNTS = ('total', 'done', 'uploaded')
+SHOWN = ('down_speed', 'up_speed', 'connections', 'seeds', 'eta', 'progress_note')
 
 
 class Engine(QObject):
@@ -74,7 +81,6 @@ class Engine(QObject):
         self._polling = False
 
         self.game_mode = ''                # 'slow' or 'pause' while a full-screen game is in front
-        self._game_paused: list = []       # what game() paused, to go on with after
 
         self._media_jobs: dict = {}        # task_id -> MediaJob
         self._media_queue: list = []
@@ -221,15 +227,23 @@ class Engine(QObject):
         if quiet and not self.game_mode and how in ('slow', 'pause'):
             self.game_mode = how
             if how == 'pause':
-                self._game_paused = [task.id for task in self.store if task.state in BUSY_STATES]
-                self.pause(self._game_paused)
+                busy = [task.id for task in self.store if task.state in BUSY_STATES]
+                self.pause(busy)
+                for task_id in busy:
+                    task = self.store.get(task_id)
+                    if task.state == State.PAUSED:          # not one that could not be
+                        task.game_paused = True
+                self.store.mark_dirty()
             else:
                 self.apply_settings()
         elif not quiet and self.game_mode:
             was, self.game_mode = self.game_mode, ''
             if was == 'pause':
-                paused = [i for i in self._game_paused if (task := self.store.get(i)) and task.state == State.PAUSED]
-                self._game_paused = []
+                ours = [task for task in self.store if task.game_paused]
+                paused = [task.id for task in ours if task.state == State.PAUSED]
+                for task in ours:
+                    task.game_paused = False
+                self.store.mark_dirty()
                 self.resume(paused)
             else:
                 self.apply_settings()
@@ -238,14 +252,19 @@ class Engine(QObject):
         self.running = False
         self._poll_timer.stop()
         self._save_timer.stop()
-        for job in list(self._media_jobs.values()):
-            job.cancel()
+        self.release_jobs()
         self.store.save(force=True)
         self._executor.shutdown(wait=False)
         if self.process:
             self.process.stop(wait=wait_for_aria2)
         self.process = None
         self.client = None
+
+    def release_jobs(self):
+        """Quitting: a paused video's threads are waiting (MediaJob._hold), and Python
+        waits for them in turn before it ends."""
+        for job in list(self._media_jobs.values()):
+            job.cancel()
 
     def _submit(self, fn):
         if self.running or self.client:
@@ -262,6 +281,14 @@ class Engine(QObject):
 
     # -------------------------------------------------------------- restoring
     def _restore_tasks(self):
+        if self.game_mode != 'pause':
+            # Quit while a game had paused them, and no game is in front now.
+            for task in self.store:
+                if task.game_paused:
+                    task.game_paused = False
+                    if task.state == State.PAUSED:
+                        task.state = (State.SEEDING if task.kind == KIND_TORRENT and task.completed_at
+                                      else State.QUEUED)
         for task in self.store:
             try:
                 if task.state in FINISHED_STATES:
@@ -609,18 +636,32 @@ class Engine(QObject):
             self._media_queue.append(task.id)
         self._pump_media()
 
+    def _media_full(self) -> bool:
+        # A paused job waiting on aria2 (MediaJob.check_interrupts) takes up no room.
+        running = sum(1 for job in self._media_jobs.values() if not job.paused)
+        return running >= max(1, self.settings.max_media_jobs)
+
     def _pump_media(self):
-        limit = max(1, self.settings.max_media_jobs)
-        while self._media_queue and len(self._media_jobs) < limit:
+        while self._media_queue and not self._media_full():
             task_id = self._media_queue.pop(0)
             task = self.store.get(task_id)
             if not task or task.state in FINISHED_STATES or task.state == State.PAUSED:
+                continue
+            job = self._media_jobs.get(task_id)
+            if job:
+                # Resumed while the slots were full: its turn now, from where it waits. (A GIF's
+                # job stops instead, and is started again once it has, _on_media_event.)
+                if not job.stopping:
+                    job.resume()
+                    task.state = State.DOWNLOADING
+                    self.tasks_updated.emit([task_id])
                 continue
             callbacks = {
                 'emit': lambda tid, event, payload: self._media_event.emit(tid, event, payload),
                 'aria2_add': self._media_aria2_add,
                 'aria2_status': self._media_aria2_status,
                 'aria2_control': self._media_aria2_control,
+                'limit': lambda: self.limits()[0],
             }
             if 'gif' in (task.media or {}):
                 from .gifs import GifJob                # a GIF's frames, no yt-dlp
@@ -665,17 +706,24 @@ class Engine(QObject):
     def _on_media_event(self, task_id: str, event: str, payload: object):
         task = self.store.get(task_id)
         if not task:
+            if event in ('finished', 'error', 'paused', 'cancelled'):
+                self._finish_media(task_id)     # removed: its slot is free again
             return
         payload = payload or {}
+        previous = task.state
+        # Events already on their way when Pause was clicked must not undo it.
+        held = task.state in (State.PAUSED, State.QUEUED)
         if event == 'progress':
             task.done = payload.get('done', task.done)
             task.total = payload.get('total', task.total) or task.total
-            task.down_speed = int(payload.get('speed') or 0)
-            task.eta = payload.get('eta')
-            task.progress_note = payload.get('note', '')
-            if task.state != State.DOWNLOADING:
+            if not held:
+                task.down_speed = int(payload.get('speed') or 0)
+                task.eta = payload.get('eta')
+                task.progress_note = payload.get('note', '')
                 task.state = State.DOWNLOADING
         elif event == 'state':
+            if held:
+                return
             task.state = payload.get('state', task.state)
             task.progress_note = payload.get('note', '')
             task.down_speed = 0
@@ -703,14 +751,28 @@ class Engine(QObject):
             task.add_log(f'Error: {task.error}')
             task.down_speed = 0
             self._finish_media(task_id)
+        elif event == 'unpausable':
+            # FFmpeg is fetching it, paused or not: the row says so, and it keeps its slot.
+            task.state = State.DOWNLOADING
+            task.progress_note = CANT_PAUSE_NOTE
+            task.game_paused = False
+            job = self._media_jobs.get(task_id)
+            if job:
+                job.resume()
+            if task_id in self._media_queue:
+                self._media_queue.remove(task_id)
         elif event == 'paused':
-            task.state = State.PAUSED
             task.down_speed = 0
+            if task.state != State.PAUSED:
+                # Resumed before the job had finished stopping: a new one carries on.
+                task.state = State.QUEUED
+                if task_id not in self._media_queue:
+                    self._media_queue.append(task_id)
             self._finish_media(task_id)
         elif event == 'cancelled':
             self._finish_media(task_id)
             return
-        self.store.mark_dirty()
+        self.store.mark_dirty(soon=event not in ('progress', 'log') or task.state != previous)
         self.tasks_updated.emit([task_id])
 
     def _finish_media(self, task_id: str):
@@ -776,7 +838,6 @@ class Engine(QObject):
             }
             self.global_stats.emit(self.last_stats)
         if changed:
-            self.store.mark_dirty()
             self.tasks_updated.emit(changed)
         for task_id in finished:
             self.task_finished.emit(task_id)
@@ -796,6 +857,11 @@ class Engine(QObject):
                 self._poll_timer.start()        # from now, not from the last slow tick
 
     def _update_task(self, task: Task, status: dict, finished: list) -> bool:
+        """Take aria2's word for a task; True if anything about it changed."""
+        def values(names):
+            return [getattr(task, name) for name in names]
+
+        kept, counts, shown = values(KEPT), values(COUNTS), values(SHOWN)
         state = status.get('status')
         task.total = int(status.get('totalLength') or 0) or task.total
         # A download handed back to aria2 paused, after a restart, is not
@@ -858,6 +924,12 @@ class Engine(QObject):
             self._forget(task.gid)
         if task.state != previous:
             task.progress_note = ''
+        if values(KEPT) != kept:
+            self.store.mark_dirty()
+        elif values(COUNTS) != counts:
+            self.store.mark_dirty(soon=False)
+        else:
+            return values(SHOWN) != shown
         return True
 
     def _forget(self, gid: str):
@@ -905,6 +977,13 @@ class Engine(QObject):
 
     # ------------------------------------------------------------- commands
     def pause(self, task_ids):
+        task_ids = list(task_ids)
+        for task_id in task_ids:
+            # Paused by hand during a game: it stays so afterwards.
+            task = self.store.get(task_id)
+            if task and task.game_paused:
+                task.game_paused = False
+                self.store.mark_dirty()
         changed = []
         for task_id in task_ids:
             task = self.store.get(task_id)
@@ -912,9 +991,13 @@ class Engine(QObject):
                 continue
             if task.kind == KIND_MEDIA:
                 job = self._media_jobs.get(task_id)
+                if job and getattr(job, 'unpausable', False):
+                    task.progress_note = CANT_PAUSE_NOTE
+                    changed.append(task_id)
+                    continue
                 if job:
                     job.pause()
-                elif task_id in self._media_queue:
+                if task_id in self._media_queue:
                     self._media_queue.remove(task_id)
                 task.state = State.PAUSED
             elif task.gid:
@@ -928,6 +1011,7 @@ class Engine(QObject):
         if changed:
             self.store.mark_dirty()
             self.tasks_updated.emit(changed)
+            self._pump_media()
 
     def resume(self, task_ids):
         changed = []
@@ -936,11 +1020,17 @@ class Engine(QObject):
             if not task or task.state not in (State.PAUSED, State.ERROR):
                 continue
             task.error = ''
+            task.game_paused = False
             if task.kind == KIND_MEDIA:
                 job = self._media_jobs.get(task_id)
-                if job:
+                if job and not job.stopping and not self._media_full():
                     job.resume()
                     task.state = State.DOWNLOADING
+                elif job:
+                    # Waits its turn (_pump_media), or for the old job to stop.
+                    task.state = State.QUEUED
+                    if not job.stopping and task_id not in self._media_queue:
+                        self._media_queue.append(task_id)
                 else:
                     task.state = State.QUEUED
                     self._queue_media(task)
@@ -988,7 +1078,12 @@ class Engine(QObject):
             self.store.remove(task_id)
             self.task_removed.emit(task_id)
             if delete_files and paths:
-                self._submit(lambda p=paths: self._delete_paths(p))
+                if job:             # may take a while to end: not on a thread aria2 needs
+                    threading.Thread(target=self._guard, daemon=True,
+                                     args=(functools.partial(self._delete_when_over, paths, job, task, time.time()),)
+                                     ).start()
+                else:
+                    self._submit(lambda p=paths: self._delete_paths(p))
         self.store.save(force=True)
         self._pump_media()
 
@@ -1004,6 +1099,13 @@ class Engine(QObject):
 
     def _task_paths(self, task: Task) -> list:
         return task_paths(task, self.client)
+
+    def _delete_when_over(self, paths, job, task, removed):
+        job.join(15)  # Windows will not move a file yt-dlp still has open
+        if any(t.added_at >= removed and (t.source, t.save_dir) == (task.source, task.save_dir)
+               for t in list(self.store)):
+            return      # added again meanwhile: what is there now is the new one's
+        self._delete_paths(paths)
 
     @staticmethod
     def _delete_paths(paths):

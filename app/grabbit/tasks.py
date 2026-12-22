@@ -1,5 +1,6 @@
 """The download list: one Task per row, persisted to tasks.json."""
 
+import glob
 import json
 import logging
 import os
@@ -51,6 +52,11 @@ KIND_TORRENT = 'torrent'
 KIND_MEDIA = 'media'      # anything yt-dlp extracts (video/audio)
 KIND_IMAGE = 'image'      # a photo from a carousel/slideshow
 
+INFO_FRESH_SECONDS = 3600   # media URLs go stale; re-extract after an hour
+PROGRESS_SAVE_SECONDS = 30  # how often progress alone is worth rewriting the list for
+
+CANT_PAUSE_NOTE = "Downloading with FFmpeg, which can't be paused"
+
 _TRANSIENT = {'down_speed', 'up_speed', 'seeds', 'peers', 'connections', 'eta', 'progress_note'}
 
 
@@ -82,6 +88,7 @@ class Task:
     media: dict = field(default_factory=dict)     # yt-dlp job details
     file_path: str = ''          # final file on disk
     log: list = field(default_factory=list)
+    game_paused: bool = False     # paused for a full-screen game, to go on after it
 
     # transient, refreshed from aria2 on every poll
     down_speed: int = 0
@@ -147,6 +154,7 @@ class TaskStore:
     def __init__(self):
         self._tasks: dict[str, Task] = {}
         self._dirty = False
+        self._progressed = False
         self._last_save = 0.0
 
     @property
@@ -164,24 +172,43 @@ class TaskStore:
                 self._tasks[task.id] = task
             except (TypeError, ValueError) as exc:
                 log.warning('skipping unreadable task: %s', exc)
+        self._shed_info()
 
     def save(self, force: bool = False):
-        if not (self._dirty or force):
-            return
-        if not force and time.time() - self._last_save < 2:
-            return
+        if not force:
+            since = time.time() - self._last_save
+            if not (self._dirty or self._progressed and since >= PROGRESS_SAVE_SECONDS):
+                return
+            if since < 2:
+                return
+        self._shed_info()
         payload = {'version': 1, 'tasks': [t.to_json() for t in self._tasks.values()]}
         tmp = self.path.with_suffix('.tmp')
         try:
             tmp.write_text(json.dumps(payload, indent=1), encoding='utf-8')
             os.replace(tmp, self.path)
-            self._dirty = False
+            self._dirty = self._progressed = False
             self._last_save = time.time()
         except OSError as exc:
             log.error('could not save task list: %s', exc)
 
-    def mark_dirty(self):
-        self._dirty = True
+    def mark_dirty(self, soon: bool = True):
+        """Something to save: soon, or (progress alone) with the next slow save."""
+        if soon:
+            self._dirty = True
+        else:
+            self._progressed = True
+
+    def _shed_info(self):
+        """yt-dlp's reading of a page is large, and only a stand-in for reading it again
+        (media.MediaJob._fetch_info): gone once finished with or too old for that."""
+        now = time.time()
+        for task in list(self._tasks.values()):
+            media = task.media
+            if 'info' in media and (task.state == State.COMPLETED
+                                    or now - (media.get('info_time') or 0) >= INFO_FRESH_SECONDS):
+                # A new dict: a job or another thread may be reading the old one.
+                task.media = {key: value for key, value in media.items() if key != 'info'}
 
     def add(self, task: Task) -> Task:
         self._tasks[task.id] = task
@@ -255,6 +282,8 @@ def task_paths(task: Task, client=None) -> list:
     # failed, or was removed, before saying what it made.
     for path in (task.media or {}).get('files', []):
         found.extend([path, path + '.part', path + '.ytdl'])
+        if task.state != State.COMPLETED:       # looks through the whole folder
+            found.extend(glob.glob(glob.escape(path + '.part') + '-Frag*'))
     if client is not None and task.gid:
         try:
             for entry in client.call('aria2.getFiles', task.gid) or []:

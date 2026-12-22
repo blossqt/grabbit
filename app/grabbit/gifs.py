@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
 import threading
 import time
 import urllib.request
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter
 
 from .util import safe_filename, unique_path
@@ -76,20 +77,26 @@ def fetch(url: str, headers: dict | None = None, progress=None, check=None,
 
 def frames(data: bytes):
     """Each frame in turn, whole, as a QImage."""
-    buffer = QBuffer()
-    buffer.setData(QByteArray(data))
-    buffer.open(QIODevice.ReadOnly)
-    reader = QImageReader(buffer, b'gif')
-    reader.setDecideFormatFromContent(True)
-    count = 0
-    while True:
-        image = reader.read()
-        if image.isNull():
-            break
-        count += 1
-        yield image
-    if not count:
-        raise GifError(f'That is not a GIF Qt can read: {reader.errorString()}')
+    # From a file: read through a QBuffer, Qt holds its image lock while it waits for
+    # Python, and a thumbnail loading on another thread waits the other way round, for good.
+    with tempfile.TemporaryDirectory(prefix='grabbit-gif-', ignore_cleanup_errors=True) as folder:
+        path = os.path.join(folder, 'frames.gif')
+        with open(path, 'wb') as out:
+            out.write(data)
+        reader = QImageReader(path, b'gif')
+        reader.setDecideFormatFromContent(True)
+        count = 0
+        try:
+            while True:
+                image = reader.read()
+                if image.isNull():
+                    break
+                count += 1
+                yield image
+            if not count:
+                raise GifError(f'That is not a GIF Qt can read: {reader.errorString()}')
+        finally:
+            del reader              # lets go of the file, which Windows will not remove while open
 
 
 def frame_name(title: str, index: int, count: int, kind: str) -> str:
@@ -170,6 +177,7 @@ class GifJob(threading.Thread):
         self._emit = callbacks['emit']
         self.cancelled = False
         self.paused = False
+        self.stopping = False       # as MediaJob's
         self._last = 0.0
 
     def pause(self):
@@ -185,6 +193,7 @@ class GifJob(threading.Thread):
         if self.cancelled:
             raise Stopped('cancelled')
         if self.paused:
+            self.stopping = True
             raise Stopped('paused')
 
     def _check_removed(self):

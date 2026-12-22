@@ -12,7 +12,9 @@ from .. import streamserver
 log = logging.getLogger(__name__)
 
 
-class _Signals(QObject):
+class Lookup(QObject):
+    """One preview being looked up; a child of whoever asked, until it is done."""
+
     done = Signal(object, str)      # (stream dict or None, error)
 
 
@@ -48,7 +50,7 @@ def play_link(url: str, settings, parent=None, on_state=None):
     if on_state:
         on_state(True, 'Opening…')
 
-    signals = _Signals(parent)
+    signals = Lookup(parent)
 
     def finished(stream, error):
         if on_state:
@@ -80,4 +82,5 @@ def play_link(url: str, settings, parent=None, on_state=None):
                 window.statusBar().showMessage(f'Opening preview in {player_name}…', 4000)
 
     signals.done.connect(finished)
+    signals.done.connect(signals.deleteLater)
     QThreadPool.globalInstance().start(_Resolve(url, settings, signals))

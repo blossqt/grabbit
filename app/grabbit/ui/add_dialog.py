@@ -329,6 +329,7 @@ class TorrentCard(LinkCard):
             self.selected = dialog.selected_indexes()
             self._update_summary()
             self.changed.emit()
+        dialog.deleteLater()
 
     def requests(self):
         if self.selected is not None and not self.selected:
@@ -579,6 +580,7 @@ class GalleryCard(LinkCard):
         dialog.exec()
         for index, value in enumerate(dialog.checked):
             self.grid.toggle(index, value)
+        dialog.deleteLater()
 
     def requests(self):
         result = []
@@ -598,6 +600,7 @@ class AddDialog(QDialog):
     def __init__(self, settings, parent=None, text: str = ''):
         super().__init__(parent)
         theme.frost(self)
+        self._closed = False
         self.settings = settings
         self.requests: list = []
         self.start_now = True
@@ -689,6 +692,8 @@ class AddDialog(QDialog):
         self._analyze_new_links()
 
     def _analyze_new_links(self):
+        if self._closed:
+            return
         links = extract_links(self.input.toPlainText())
         for url in links:
             if url in self._cards:
@@ -756,7 +761,7 @@ class AddDialog(QDialog):
             self.setUpdatesEnabled(True)
 
     def _on_analyzed(self, url: str, analysis):
-        if url not in self._cards:
+        if self._closed or url not in self._cards:
             return
         self._add_card(url, self._card_for(analysis))
 
@@ -812,6 +817,20 @@ class AddDialog(QDialog):
 
     def done(self, result):
         # Frames still being read for a picker have nowhere to go any more.
+        self._closed = True
+        self._timer.stop()
+        self._pool.clear()
         for card in self._cards.values():
             getattr(card, 'shutdown', lambda: None)()
         super().done(result)
+
+    def dispose(self):
+        """Free the window once whoever opened it has read its answers - and once nothing
+        is still at work for it: destroying the pool would hold the app until a link being
+        read was done, and a preview being looked up still has to open."""
+        self._closed = True
+        self._pool.clear()
+        if self._pool.activeThreadCount() or self.findChildren(preview.Lookup):
+            QTimer.singleShot(500, self, self.dispose)
+        else:
+            self.deleteLater()
