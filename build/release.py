@@ -289,7 +289,7 @@ def require_shared_files_current() -> None:
 
 def leakcheck(*args) -> None:
     """build\\leakcheck.py: a release is public for good, so nothing personal may be in it."""
-    if subprocess.run([sys.executable, str(HERE / 'leakcheck.py'), *map(str, args)], cwd=ROOT).returncode != 0:
+    if subprocess.run([sys.executable, str(ROOT / 'build' / 'leakcheck.py'), *map(str, args)], cwd=ROOT).returncode != 0:
         fail('personal details would have been published - see above')
 
 
