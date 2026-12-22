@@ -8,13 +8,16 @@ yt-dlp's own downloader, which knows how to reassemble them.
 """
 
 import contextlib
+import copy
 import gc
 import glob
 import itertools
 import logging
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -23,8 +26,11 @@ from yt_dlp.downloader import get_suitable_downloader
 from yt_dlp.downloader.common import FileDownloader
 from yt_dlp.downloader.external import ExternalFD
 from yt_dlp.downloader.fragment import FragmentFD
+from yt_dlp.downloader.hls import HlsFD
+from yt_dlp.downloader.http import HttpFD
 from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
+from yt_dlp.networking import Request
 from yt_dlp.postprocessor.ffmpeg import FFmpegVideoRemuxerPP, resolve_mapping
 from yt_dlp.utils import (DownloadCancelled, DownloadError, PostProcessingError, determine_protocol,
                           prepend_extension, replace_extension, traverse_obj)
@@ -33,7 +39,7 @@ from . import extractors
 from .mediaitems import MediaItem, ProbeResult
 from .paths import find_tool
 from .tasks import INFO_FRESH_SECONDS
-from .util import CREATE_NO_WINDOW, safe_filename, site_name, unique_path
+from .util import CLIP_PREFIX, CREATE_NO_WINDOW, safe_filename, site_name, unique_path
 
 log = logging.getLogger(__name__)
 
@@ -460,7 +466,7 @@ def resolve_stream(url: str, settings, log_sink=None) -> dict:
         }
 
 
-def convert_to_gif(source: str, settings, log_sink=None, width: int = 0) -> str:
+def convert_to_gif(source: str, settings, log_sink=None, width: int = 0, beside: str = '') -> str:
     """Turn a downloaded video into an animated GIF.
 
     Two passes: ffmpeg first works out one colour palette for the whole clip,
@@ -475,10 +481,18 @@ def convert_to_gif(source: str, settings, log_sink=None, width: int = 0) -> str:
     width = max(64, int(width or getattr(settings, 'gif_width', 480) or 480))
     limit = max(0, int(getattr(settings, 'gif_max_seconds', 30) or 0))
     # Beside the video, under its name - or ' (2)' and so on, rather than
-    # over a GIF made from it before.
-    target = unique_path(os.path.dirname(source) or '.',
-                         os.path.splitext(os.path.basename(source))[0] + '.gif')
-    palette = source + '.palette.png'
+    # over a GIF made from it before. `beside` is where the video would have
+    # been saved, for one fetched somewhere else (MediaJob._gif_from_the_start).
+    named = beside or source
+    # Another GIF of the same video, being made alongside, gets another name.
+    folder, stem = os.path.dirname(named) or '.', os.path.splitext(os.path.basename(named))[0]
+    with _writing_lock:
+        target, number = unique_path(folder, stem + '.gif'), 1
+        while (key := os.path.normcase(os.path.abspath(target))) in _gifs:
+            number += 1
+            target = unique_path(folder, f'{stem} ({number}).gif')
+        _gifs.add(key)
+    palette = target + '.palette.png'
     scale = f'fps={fps},scale={width}:-1:flags=lanczos'
     duration = ['-t', str(limit)] if limit else []
 
@@ -491,15 +505,23 @@ def convert_to_gif(source: str, settings, log_sink=None, width: int = 0) -> str:
                                if result.stderr else 'ffmpeg failed')
 
     try:
-        run(['-i', source, *duration, '-vf', f'{scale},palettegen=stats_mode=diff', palette])
+        # The colours come from the part the GIF shows: -t before -i, since what
+        # palettegen writes is one picture, made once all it is given has been read.
+        run([*duration, '-i', source, '-vf', f'{scale},palettegen=stats_mode=diff', palette])
         run(['-i', source, '-i', palette, *duration,
              '-lavfi', f'{scale}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle',
              '-loop', '0', target])
+    except BaseException:
+        with contextlib.suppress(OSError):      # nothing half made keeps the name
+            os.remove(target)
+        raise
     finally:
         try:
             os.remove(palette)
         except OSError:
             pass
+        with _writing_lock:
+            _gifs.discard(key)
 
     if log_sink:
         size = os.path.getsize(target) if os.path.exists(target) else 0
@@ -527,6 +549,66 @@ def _drop(video: str, before: set) -> None:
         os.remove(video)
     except OSError:
         pass
+
+
+# --------------------------------------------------------------- a GIF's first seconds
+
+# A GIF shows no more than the first gif_max_seconds of a video, so of a longer one only
+# that much is fetched - and this much past it, so the last frames come out the same.
+GIF_SLACK = 2.0
+
+
+class _NoShortCut(Exception):
+    """The start of this video cannot be fetched by itself: all of it is."""
+
+
+class _Enough(Exception):
+    """As much of a file as was asked for has arrived."""
+
+
+def _seconds_in(path: str) -> float:
+    """How far into the video a file goes, one cut short included: 0 if it cannot be read."""
+    try:
+        result = subprocess.run(
+            [find_tool('ffmpeg'), '-v', 'quiet', '-nostdin', '-progress', 'pipe:1', '-i', path,
+             '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-'],
+            capture_output=True, text=True, errors='replace', timeout=120,
+            creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return 0.0
+    reached = re.findall(r'^out_time_us=(\d+)', result.stdout or '', re.MULTILINE)
+    return max(map(int, reached), default=0) / 1_000_000
+
+
+def _first_fragments(fragments, need: float) -> list:
+    """The fragments (DASH) that hold the first `need` seconds, with the one that sets them up."""
+    if not isinstance(fragments, list):
+        raise _NoShortCut('its parts are not listed')
+    total = 0.0
+    for index, fragment in enumerate(fragments):
+        length = fragment.get('duration')
+        if length is None and index:
+            raise _NoShortCut('its parts have no lengths')
+        total += length or 0
+        if total >= need:
+            if index + 1 == len(fragments):
+                break
+            return fragments[:index + 1]
+    raise _NoShortCut('all of it is needed')
+
+
+def _first_segments(playlist: str, need: float) -> str:
+    """An HLS playlist cut off after the segment that passes `need` seconds."""
+    lines = playlist.splitlines()
+    total = 0.0
+    for index, line in enumerate(lines):
+        if line.startswith('#EXTINF:'):
+            total += float(line[len('#EXTINF:'):].split(',')[0])
+        elif line.strip() and not line.startswith('#') and total >= need:
+            if not any(rest.startswith('#EXTINF:') for rest in lines[index + 1:]):
+                break
+            return '\n'.join([*lines[:index + 1], '#EXT-X-ENDLIST', ''])
+    raise _NoShortCut('all of it is needed')
 
 
 def _clean_error(exc: Exception) -> str:
@@ -564,6 +646,7 @@ def _start_over(name: str) -> None:
 _SKIPPED = re.compile(r'Skipping fragment \d+ \.\.\.$')
 _being_written: dict = {}       # file -> the job writing it
 _writing_lock = threading.Lock()
+_gifs: set = set()              # GIFs being made, not all there yet
 
 
 @contextlib.contextmanager
@@ -589,8 +672,11 @@ def _writing(name: str, job):
     try:
         yield
     finally:
-        with _writing_lock:
-            del _being_written[key]
+        # A removed job's .part is still open here, held by the exception on its way:
+        # it keeps the name until that is over (MediaJob.run).
+        if not job.cancelled:
+            with _writing_lock:
+                del _being_written[key]
 
 
 class _Pace:
@@ -766,8 +852,73 @@ class GrabbitYDL(YoutubeDL):
             pp = _Remux(self, preferedformat=pp.mapping)
         super().add_post_processor(pp, when)
 
+    def _start_of_file(self, name, info, need: float):
+        """Fetch the front of a file that comes in one piece: as much as its size and
+        length suggest, then twice that while it does not reach far enough. By yt-dlp's
+        own downloader, which pauses and keeps to the speed limit (_progress_hook),
+        stops when told to and carries on from where it stopped."""
+        job = self.grabbit_job
+        length = info.get('duration') or 0
+        size = (info.get('filesize') or info.get('filesize_approx')
+                or (info.get('tbr') or 0) * 125 * length)
+        if length <= need or not size:
+            raise _NoShortCut('how much of it to fetch cannot be told')
+        downloader = HttpFD(self, self.params)
+        for hook in self._progress_hooks:
+            downloader.add_progress_hook(hook)
+
+        def enough(status):
+            if status.get('status') == 'downloading' and (status.get('downloaded_bytes') or 0) >= job.clip_cap:
+                raise _Enough
+
+        downloader.add_progress_hook(enough)
+        new_info = self._copy_infodict(info)
+        if new_info.get('http_headers') is None:
+            new_info['http_headers'] = self._calc_headers(new_info)
+        cap = int(size * need / length * 1.3) + 512 * 1024
+        while cap < size * 0.8:             # past that, all of it is as quick
+            job.clip_cap = cap
+            try:
+                return downloader.download(name, new_info)
+            except _Enough:
+                part = downloader.temp_name(name)
+                reached = _seconds_in(part)
+                if reached >= need - 1:
+                    downloader.try_rename(part, name)
+                    return True, True
+                if not reached:     # an MP4 with its index at the end: no front will do
+                    raise _NoShortCut('its front cannot be read by itself') from None
+            gc.collect()            # hangs up: the site is still sending
+            job.check_interrupts()
+            cap *= 2
+        raise _NoShortCut('its start is most of it')
+
+    def _start_of(self, info, protocol: str, need: float) -> dict:
+        """`info` for a stream that comes in pieces, listing only the first ones."""
+        if protocol == 'http_dash_segments':
+            return {**info, 'fragments': _first_fragments(info.get('fragments'), need)}
+        if protocol != 'm3u8_native':
+            raise _NoShortCut(f'{protocol or "this kind of stream"} is fetched whole')
+        url, playlist = info['url'], info.get('hls_media_playlist_data')
+        if not playlist:
+            response = self.urlopen(Request(url, headers=info.get('http_headers') or {}))
+            url, playlist = response.url, response.read().decode('utf-8', 'ignore')
+        # One FFmpeg would have to fetch (live, unusual encryption) cannot be paused.
+        if '#EXT-X-ENDLIST' not in playlist or not HlsFD.can_download(playlist, info):
+            raise _NoShortCut('not a finished stream')
+        return {**info, 'url': url, 'hls_media_playlist_data': _first_segments(playlist, need)}
+
     def dl(self, name, info, subtitle=False, test=False):
         job = self.grabbit_job
+        if job is not None and job.clip_seconds and not test and not subtitle:
+            # One saved already is used as it is, as ever.
+            if os.path.exists(os.path.join(job.save_dir, os.path.relpath(name, job.clip_dir))):
+                raise _NoShortCut('the video is saved already')
+            need = job.clip_seconds + GIF_SLACK
+            protocol = info.get('protocol') or determine_protocol(info)
+            if protocol in ('http', 'https') and not info.get('fragments'):
+                return self._start_of_file(name, info, need)
+            info = self._start_of(info, protocol, need)
         # Formats that ask for browser impersonation (TikTok, some Cloudflare
         # sites) are checked against the TLS fingerprint of the client, which
         # aria2 cannot fake - those stay with yt-dlp's own downloader, exactly
@@ -785,7 +936,10 @@ class GrabbitYDL(YoutubeDL):
                 new_info = self._copy_infodict(info)
                 if new_info.get('http_headers') is None:
                     new_info['http_headers'] = self._calc_headers(new_info)
-                return downloader.download(name, new_info, subtitle)
+                if subtitle:
+                    return downloader.download(name, new_info, subtitle)
+                with _writing(name, job):
+                    return downloader.download(name, new_info, subtitle)
         if job is None or test:
             return super().dl(name, info, subtitle=subtitle, test=test)
         fd = get_suitable_downloader(dict(info), self.params, to_stdout=name == '-')
@@ -795,6 +949,7 @@ class GrabbitYDL(YoutubeDL):
                 job.ffmpeg_takes_over()
             elif fd is not None and issubclass(fd, FragmentFD):
                 with _writing(name, job):
+                    job.written.add(name)
                     _start_over(name)
                     try:
                         return super().dl(name, info, subtitle=subtitle, test=test)
@@ -805,6 +960,10 @@ class GrabbitYDL(YoutubeDL):
                             for path in _pieces(name):
                                 with contextlib.suppress(OSError):
                                     os.remove(path)
+            elif not subtitle and name != '-':
+                with _writing(name, job):
+                    job.written.add(name)
+                    return super().dl(name, info, subtitle=subtitle, test=test)
             return super().dl(name, info, subtitle=subtitle, test=test)
         finally:
             job.unpausable = False
@@ -857,14 +1016,19 @@ class MediaJob(threading.Thread):
         self._aria2_control = callbacks['aria2_control']  # (gid, action)
         self._limit = callbacks.get('limit') or (lambda: 0)  # () -> KiB/s, 0: none
         self.cancelled = False
+        self.discard = False        # removed, and its file is to go with it
         self.paused = False
         self.was_paused = False
         self._reported = ''         # the last error yt-dlp gave
         self.unpausable = False     # FFmpeg is fetching, which nothing here can hold
+        self.clip_seconds = 0       # only this much of the video is being fetched (a GIF)
+        self.clip_dir = ''          # and here, not where videos are saved
+        self.clip_cap = 0           # bytes of it asked for, where it is one file
         self.aria2_owns = False     # the part being fetched now is aria2's
         self._counted: dict = {}    # file -> bytes already counted against the limit
         self._count_lock = threading.Lock()
         self.parts: dict = {}
+        self.written: set = set()   # files yt-dlp's own downloaders were writing
         self.expected_sizes: list = []
         self.part_count = 1
         self._gids: list = []
@@ -934,7 +1098,8 @@ class MediaJob(threading.Thread):
             raise JobCancelled('removed')
         state = status.get('status')
         name = status.get('filename') or status.get('tmpfilename') or 'part'
-        if name not in self.parts and status.get('filename') and state == 'downloading':
+        if (name not in self.parts and status.get('filename') and state == 'downloading'
+                and not self.clip_seconds):     # a GIF's clip goes by itself
             # Each file as it is begun - the video, its sound - so that
             # removing the download can take them with it, even if it never
             # got as far as saying what it made (task_paths). Only those it
@@ -946,6 +1111,8 @@ class MediaJob(threading.Thread):
             part['done'] = status.get('downloaded_bytes') or part['done']
             part['total'] = (status.get('total_bytes') or status.get('total_bytes_estimate')
                              or part['total'] or part['done'])
+            if self.clip_cap:
+                part['total'] = min(part['total'], self.clip_cap)
         if state == 'finished':
             part['done'] = part['total'] = part['total'] or part['done']
 
@@ -1007,6 +1174,14 @@ class MediaJob(threading.Thread):
 
     # ------------------------------------------------------------ main body
     def run(self):
+        try:
+            self._work()
+        finally:
+            with _writing_lock:
+                for key in [key for key, job in _being_written.items() if job is self]:
+                    del _being_written[key]
+
+    def _work(self):
         ended = None
         try:
             self._run()
@@ -1030,7 +1205,33 @@ class MediaJob(threading.Thread):
             # An exception's traceback holds on to yt-dlp's open .part, which Windows will
             # then neither remove nor rename: let go of it before anyone tries.
             gc.collect()
+            self._clear_away()
             self._emit(self.task_id, *ended)
+
+    def _clear_away(self) -> None:
+        """What a removed download's own clean-up could not remove while its exception
+        was on the way: Windows keeps a file that is still open."""
+        if not self.cancelled:
+            return
+        if self.clip_dir:
+            shutil.rmtree(self.clip_dir, ignore_errors=True)
+        if not self.discard:
+            return
+        # The .part too, though the same link added again keeps the engine from deleting
+        # anything (Engine._delete_when_over) - unless a job writes that name now.
+        with _writing_lock:
+            for name in self.written:
+                if _being_written.get(os.path.normcase(os.path.abspath(name)), self) is self:
+                    for path in [name + '.part', *_pieces(name)]:
+                        with contextlib.suppress(OSError):
+                            os.remove(path)
+
+    def _discarded(self, made: str) -> None:
+        """Removed, file and all, while FFmpeg was making the GIF."""
+        if self.cancelled and self.discard:
+            with contextlib.suppress(OSError):
+                os.remove(made)
+            raise JobCancelled('removed')
 
     def _explain(self, message: str) -> str:
         return explain(message, self.settings)
@@ -1054,6 +1255,12 @@ class MediaJob(threading.Thread):
             if self.media.get('quality') == 'frame':
                 self._save_frame(ydl, info)
                 return
+            if self.media.get('quality') == 'gif':
+                made, info = self._gif_from_the_start(ydl, info)
+                if made:
+                    self._emit(self.task_id, 'finished',
+                               {'filepath': made, 'size': os.path.getsize(made)})
+                    return
             self._emit(self.task_id, 'state', {'state': 'downloading', 'note': ''})
             before = _names(self.save_dir)
             result = ydl.process_ie_result(info, download=True)
@@ -1068,9 +1275,64 @@ class MediaJob(threading.Thread):
             filepath = convert_to_gif(video, self.settings, self._log,
                                       width=int(self.media.get('gif_width') or 0))
             _drop(video, before)          # the source clip was only a means to an end
+            self._discarded(filepath)
 
         size = os.path.getsize(filepath) if filepath and os.path.exists(filepath) else 0
         self._emit(self.task_id, 'finished', {'filepath': filepath, 'size': size})
+
+    def _gif_from_the_start(self, ydl, info: dict) -> tuple:
+        """(the GIF, info) made from the first seconds of a longer video, fetched by
+        themselves. ('', info) where that cannot be done, or fails: the whole video is
+        then downloaded, with the info handed back."""
+        limit = max(0, int(getattr(self.settings, 'gif_max_seconds', 30) or 0))
+        length = info.get('duration')
+        if (not limit or info.get('is_live') or not find_tool('ffmpeg')
+                or (length and length <= limit + GIF_SLACK)):
+            return '', info
+        failed = ''
+        try:
+            folder = tempfile.mkdtemp(prefix=CLIP_PREFIX)
+        except OSError as exc:
+            self._log(f'No temporary folder for the start alone ({exc}); downloading the whole video.')
+            return '', info
+        home = ydl.params.get('paths')
+        ydl.params['paths'] = {'home': folder}
+        self.clip_seconds, self.clip_dir = limit, folder
+        try:
+            self._emit(self.task_id, 'state', {'state': 'downloading', 'note': ''})
+            result = ydl.process_ie_result(copy.deepcopy(info), download=True)
+            clip = (traverse_obj(result, ('requested_downloads', 0, 'filepath'))
+                    or result.get('filepath') or '')
+            if _seconds_in(clip) < limit + 1:
+                raise RuntimeError('what arrived is too short')
+            self.check_interrupts()
+            self._emit(self.task_id, 'state', {'state': 'processing', 'note': 'Making the GIF'})
+            saved_as = os.path.join(self.save_dir, os.path.relpath(clip, folder))
+            os.makedirs(os.path.dirname(saved_as), exist_ok=True)
+            made = convert_to_gif(clip, self.settings, self._log,
+                                  width=int(self.media.get('gif_width') or 0), beside=saved_as)
+            self._discarded(made)
+            return made, info
+        except JobCancelled:
+            raise
+        except _NoShortCut as exc:
+            log.debug('the whole video is needed: %s', exc)
+        except Exception as exc:
+            if self.cancelled:
+                raise JobCancelled('removed') from None
+            failed = _clean_error(exc)
+        finally:
+            self.clip_seconds = self.clip_cap = 0
+            ydl.params['paths'] = home
+            gc.collect()            # lets go of a .part, which Windows will not remove while open
+            shutil.rmtree(folder, ignore_errors=True)
+            self.parts, self._counted, self._reported = {}, {}, ''
+        if failed:
+            self._log(f'Could not make the GIF from the start alone ({failed}); '
+                      'downloading the whole video.')
+            self.check_interrupts()
+            info = self._fetch_info(ydl)
+        return '', info
 
     def _save_frame(self, ydl, info: dict) -> None:
         """One frame, read from the stream at the moment that was chosen.
@@ -1079,8 +1341,6 @@ class MediaJob(threading.Thread):
         the video. A stream it cannot seek in is downloaded instead, and the
         frame read from the file.
         """
-        import copy
-
         from . import frames
         from .util import unique_path
 

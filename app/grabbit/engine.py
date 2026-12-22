@@ -21,7 +21,8 @@ from .paths import find_tool, logs_dir, torrents_dir
 from .tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
                     BUSY_STATES, CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, task_paths)
 from .torrentmeta import parse_magnet, parse_torrent, select_file_spec
-from .util import ipv6_available, safe_filename, send_to_recycle_bin, site_name, unique_path
+from .util import (ipv6_available, safe_filename, send_to_recycle_bin, site_name, sweep_clips,
+                   unique_path)
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +101,7 @@ class Engine(QObject):
 
     # ------------------------------------------------------------------ setup
     def start(self) -> bool:
+        threading.Thread(target=sweep_clips, name='grabbit-sweep', daemon=True).start()
         exe = find_tool('aria2c')
         if not exe:
             self.engine_message.emit('error', 'aria2c.exe was not found next to Grabbit.')
@@ -1068,6 +1070,7 @@ class Engine(QObject):
                 continue
             job = self._media_jobs.get(task_id)
             if job:
+                job.discard = delete_files
                 job.cancel()
             if task_id in self._media_queue:
                 self._media_queue.remove(task_id)

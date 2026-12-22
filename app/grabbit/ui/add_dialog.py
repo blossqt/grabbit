@@ -3,7 +3,7 @@
 import os
 import urllib.parse
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
@@ -61,6 +61,7 @@ class LinkCard(QFrame):
     def __init__(self, url: str, parent=None):
         super().__init__(parent)
         self.url = url
+        self._thumb_url, self._thumb_headers = '', None
         self.setObjectName('Card')
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         outer = QVBoxLayout(self)
@@ -106,22 +107,38 @@ class LinkCard(QFrame):
             self.thumb.setPixmap(QPixmap())
             self.thumb.hide()
             return
-        loader = thumbs.loader()
-        loader.ready.connect(self._on_thumb)
-        pixmap = loader.request(url, headers)
-        self._thumb_url = url
-        if pixmap is not None:
-            self._on_thumb(url, pixmap)
+        if not self._thumb_url:
+            thumbs.loader().ready.connect(self._on_thumb)
+        self._thumb_url, self._thumb_headers = url, headers
+        self._load_thumbnail()
 
-    def _on_thumb(self, url: str, pixmap: QPixmap):
-        if url != getattr(self, '_thumb_url', None):
+    def _thumb_box(self) -> tuple:
+        return thumbs.box(THUMB_W, THUMB_H, thumbs.CARD, self.devicePixelRatioF())
+
+    def _load_thumbnail(self):
+        place = self._thumb_box()
+        pixmap = thumbs.loader().request(self._thumb_url, self._thumb_headers, place, owner=id(self))
+        if pixmap is not None:
+            self._on_thumb(self._thumb_url, place, pixmap)
+
+    def _on_thumb(self, url: str, place: tuple, pixmap: QPixmap):
+        if url != self._thumb_url or place != self._thumb_box():
             return
         if pixmap.isNull():
             self.thumb.hide()
             return
-        self.thumb.setPixmap(pixmap.scaled(QSize(THUMB_W, THUMB_H), Qt.KeepAspectRatioByExpanding,
-                                           Qt.SmoothTransformation)
-                             .copy(0, 0, THUMB_W, THUMB_H))
+        self.thumb.setPixmap(thumbs.sized(pixmap, THUMB_W, THUMB_H, self.devicePixelRatioF(),
+                                          Qt.KeepAspectRatioByExpanding))
+
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() == QEvent.DevicePixelRatioChange and self._thumb_url:
+            self._load_thumbnail()
+        return handled
+
+    def shutdown(self):
+        """The card is going, or the window is: stop what was loading for it."""
+        thumbs.loader().cancel(id(self))
 
     def requests(self) -> list:
         return []
@@ -480,6 +497,7 @@ class MediaCard(LinkCard):
                 self.frame_picker.fetch()
 
     def shutdown(self):
+        super().shutdown()
         if self.frame_picker is not None:
             self.frame_picker.stop()
 
@@ -549,6 +567,10 @@ class GalleryCard(LinkCard):
             self.quality = None
         self.body.addLayout(row)
         self._update_counts()
+
+    def shutdown(self):
+        super().shutdown()
+        self.grid.shutdown()
 
     def _update_counts(self):
         items = self.probe.items
@@ -727,7 +749,7 @@ class AddDialog(QDialog):
             index = self.card_layout.count() - 1
             if old is not None:
                 index = self.card_layout.indexOf(old)       # the finished card takes its place
-                getattr(old, 'shutdown', lambda: None)()
+                old.shutdown()
                 old.hide()
                 self.card_layout.removeWidget(old)
                 old.deleteLater()
@@ -751,7 +773,7 @@ class AddDialog(QDialog):
         try:
             card = self._cards.pop(url, None)
             if card is not None:
-                getattr(card, 'shutdown', lambda: None)()
+                card.shutdown()
                 card.hide()
                 self.card_layout.removeWidget(card)
                 card.deleteLater()
@@ -821,7 +843,7 @@ class AddDialog(QDialog):
         self._timer.stop()
         self._pool.clear()
         for card in self._cards.values():
-            getattr(card, 'shutdown', lambda: None)()
+            card.shutdown()
         super().done(result)
 
     def dispose(self):

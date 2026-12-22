@@ -23,7 +23,7 @@ from grabbit.aria2rpc import Aria2Error, Aria2Process
 from grabbit.tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
                            CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, task_paths)
 from grabbit.torrentmeta import parse_torrent, select_file_spec
-from grabbit.util import human_size, ipv6_available, safe_filename
+from grabbit.util import human_size, ipv6_available, safe_filename, sweep_clips
 
 from . import paths
 
@@ -102,6 +102,7 @@ class MobileEngine:
 
     # ------------------------------------------------------------------ start
     def start(self) -> bool:
+        threading.Thread(target=sweep_clips, name='grabbit-sweep', daemon=True).start()
         exe = paths.find_tool('aria2c')
         if not exe:
             self.on_message('error', 'aria2 is missing from this build')
@@ -1143,6 +1144,7 @@ class MobileEngine:
                 continue
             job = self._media_jobs.get(task_id)
             if job:
+                job.discard = delete_files
                 job.cancel()
             if task_id in self._media_queue:
                 self._media_queue.remove(task_id)

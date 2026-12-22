@@ -1,6 +1,6 @@
 """Thumbnail grid for picking carousel slides / playlist items, and a preview window."""
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout)
@@ -9,22 +9,28 @@ from ..util import human_duration, human_size
 from . import icons, theme, thumbs
 
 ITEM_ROLE = Qt.UserRole + 1
-PIXMAP_ROLE = Qt.UserRole + 2
 CHECKED_ROLE = Qt.UserRole + 3
 
 TILE = 148
 TILE_H = 148
+MARGIN = 4                  # around each tile's picture
 
 
 class _TileDelegate(QStyledItemDelegate):
     def paint(self, painter: QPainter, option, index):
         item = index.data(ITEM_ROLE)
-        pixmap = index.data(PIXMAP_ROLE)
+        url = _url(item)
+        pixmap = None
+        if url:
+            loader = thumbs.loader()
+            pixmap = loader.cached(url, _place(option.widget or painter.device()))
+            if pixmap is None:
+                pixmap = loader.stale(url, thumbs.TILE)
         checked = bool(index.data(CHECKED_ROLE))
         palette = option.palette
         accent = palette.highlight().color()
 
-        rect = QRectF(option.rect).adjusted(4, 4, -4, -4)
+        rect = QRectF(option.rect).adjusted(MARGIN, MARGIN, -MARGIN, -MARGIN)
         path = QPainterPath()
         path.addRoundedRect(rect, 8, 8)
 
@@ -37,11 +43,11 @@ class _TileDelegate(QStyledItemDelegate):
         if isinstance(pixmap, QPixmap) and not pixmap.isNull():
             painter.save()
             painter.setClipPath(path)
-            scaled = pixmap.scaled(rect.size().toSize(), Qt.KeepAspectRatioByExpanding,
-                                   Qt.SmoothTransformation)
-            x = rect.x() + (rect.width() - scaled.width()) / 2
-            y = rect.y() + (rect.height() - scaled.height()) / 2
-            painter.drawPixmap(int(x), int(y), scaled)
+            # Over the whole tile, its own pixels onto the screen's.
+            by = max(rect.width() / pixmap.width(), rect.height() / pixmap.height())
+            drawn = QRectF(0, 0, pixmap.width() * by, pixmap.height() * by)
+            drawn.moveCenter(rect.center())
+            painter.drawPixmap(drawn, pixmap, QRectF(pixmap.rect()))
             painter.restore()
         else:
             painter.setPen(QPen(palette.color(palette.ColorGroup.Disabled, palette.ColorRole.Text)))
@@ -120,6 +126,15 @@ class _TileDelegate(QStyledItemDelegate):
         return QSize(TILE, TILE_H)
 
 
+def _url(item) -> str:
+    return (item.thumbnail or item.preview or '') if item is not None else ''
+
+
+def _place(widget) -> tuple:
+    """The box a tile's picture goes into, on the screen `widget` is on."""
+    return thumbs.box(TILE - 2 * MARGIN, TILE_H - 2 * MARGIN, thumbs.TILE, widget.devicePixelRatioF())
+
+
 class GalleryGrid(QListWidget):
     """Grid of tiles; click toggles, double-click previews."""
 
@@ -140,6 +155,12 @@ class GalleryGrid(QListWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._loader = thumbs.loader()
         self._loader.ready.connect(self._on_thumb)
+        # Only the pictures on screen are loaded: looked into after it paints, which
+        # it does whenever it, or the list of cards it sits in, is scrolled.
+        self._look = QTimer(self)
+        self._look.setSingleShot(True)
+        self._look.timeout.connect(self._load_visible)
+        self._closed = False
         self.itemClicked.connect(lambda item: self.toggle(self.row(item)))
         self.itemDoubleClicked.connect(lambda item: self.preview_requested.emit(self.row(item)))
 
@@ -153,22 +174,41 @@ class GalleryGrid(QListWidget):
             entry.setSizeHint(QSize(TILE, TILE_H))
             entry.setToolTip(media_item.title)
             self.addItem(entry)
-            url = media_item.thumbnail or media_item.preview
-            if url:
-                pixmap = self._loader.request(url, media_item.headers)
-                if pixmap is not None:
-                    entry.setData(PIXMAP_ROLE, pixmap)
         self._resize_to_contents()
         self.selection_changed.emit()
 
-    def _on_thumb(self, url: str, pixmap: QPixmap):
-        for row in range(self.count()):
-            entry = self.item(row)
-            media_item = entry.data(ITEM_ROLE)
-            if media_item and (media_item.thumbnail == url or media_item.preview == url) \
-                    and not entry.data(PIXMAP_ROLE):
-                entry.setData(PIXMAP_ROLE, pixmap)
-                self.update(self.indexFromItem(entry))
+    def _load_visible(self):
+        """Ask for what is on screen, then for the row above and below it."""
+        if self._closed:
+            return
+        area = self.viewport().visibleRegion().boundingRect()
+        first, then = [], []
+        if not area.isEmpty():
+            near = area.adjusted(0, -TILE_H, 0, TILE_H)
+            place = _place(self)
+            for row in range(self.count()):
+                entry = self.item(row)
+                media_item = entry.data(ITEM_ROLE)
+                rect = self.visualItemRect(entry)
+                if _url(media_item) and rect.intersects(near):
+                    wanted = _url(media_item), media_item.headers, place
+                    (first if rect.intersects(area) else then).append(wanted)
+        self._loader.want(id(self), first + then)
+
+    def shutdown(self):
+        """Nothing more is wanted: what is still loading is stopped."""
+        self._closed = True
+        self._look.stop()
+        self._loader.cancel(id(self))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._closed:
+            self._look.start(0)
+
+    def _on_thumb(self, url: str, place: tuple, pixmap: QPixmap):
+        if place[2] == thumbs.TILE:
+            self.viewport().update()
 
     def _resize_to_contents(self):
         """Show up to three rows of tiles without an outer scrollbar."""
@@ -234,6 +274,14 @@ class PreviewDialog(QDialog):
         self.index = start
         self._loader = thumbs.loader()
         self._loader.ready.connect(self._on_thumb)
+        self._url = ''
+        self._headers: dict = {}
+        self._place = None          # the size asked for
+        self._picture = None        # the current item's, as large as has come
+        self._again = QTimer(self)  # a window being dragged larger asks once
+        self._again.setSingleShot(True)
+        self._again.setInterval(150)
+        self._again.timeout.connect(self._load)
 
         layout = QVBoxLayout(self)
         self.image = theme.Label(alignment=Qt.AlignCenter)
@@ -302,31 +350,65 @@ class PreviewDialog(QDialog):
         self.include_button.blockSignals(False)
         self._update_include_label()
 
-        url = item.preview or item.thumbnail
+        self._loader.cancel(id(self))
+        self._url = item.preview or item.thumbnail or ''
+        self._headers = item.headers
+        self._picture, self._place = None, None
         self.image.setText('Loading preview…')
-        pixmap = self._loader.request(url, item.headers) if url else None
+        self.layout().activate()
+        self._load()
+
+    def _box(self) -> tuple:
+        """The big picture's box: the space for it, rounded up, on this screen."""
+        ratio = self.devicePixelRatioF()
+        area = self.image.size()
+        return thumbs.box(-(-area.width() // 64) * 64, -(-area.height() // 64) * 64,
+                          thumbs.PREVIEW, ratio)
+
+    def _load(self):
+        """The full picture, decoded for this one only and as large as it is shown."""
+        if not self._url:
+            return
+        self._place = self._box()
+        pixmap = self._loader.request(self._url, self._headers, self._place, owner=id(self))
         if pixmap is not None:
             self._set_pixmap(pixmap)
 
-    def _on_thumb(self, url: str, pixmap: QPixmap):
-        item = self.items[self.index]
-        if url in (item.preview, item.thumbnail):
+    def _on_thumb(self, url: str, place: tuple, pixmap: QPixmap):
+        if url == self._url and place == self._place:
             self._set_pixmap(pixmap)
 
     def _set_pixmap(self, pixmap: QPixmap):
         if pixmap.isNull():
             self.image.setText('No preview available')
             return
+        self._picture = pixmap
         area = self.image.size()
-        self.image.setPixmap(pixmap.scaled(area, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.image.setPixmap(thumbs.sized(pixmap, area.width(), area.height(), self.devicePixelRatioF()))
+
+    def _fit(self):
+        """The window or its screen changed: show what there is, and fetch a sharper one."""
+        if self._picture is not None:
+            self._set_pixmap(self._picture)
+        if self._place is not None and self._box() != self._place:
+            self._again.start()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        item = self.items[self.index] if self.items else None
-        if item:
-            pixmap = self._loader.cached(item.preview or item.thumbnail)
-            if pixmap is not None:
-                self._set_pixmap(pixmap)
+        self._fit()
+
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() == QEvent.DevicePixelRatioChange:
+            self._fit()
+        return handled
+
+    def done(self, result):
+        self._again.stop()
+        self._place = None
+        self._loader.cancel(id(self))
+        self._loader.drop_previews()
+        super().done(result)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Left, Qt.Key_Up):

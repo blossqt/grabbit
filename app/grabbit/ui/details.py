@@ -2,7 +2,8 @@
 
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel, QPlainTextEdit, QStackedWidget, QTabWidget,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -17,6 +18,8 @@ class DetailsPanel(QTabWidget):
         self.engine = engine
         self.task_id = ''
         self._fields = {}
+        self._thumb_url = ''
+        thumbs.loader().ready.connect(self._on_thumb)
 
         self.addTab(self._build_general(), 'General')
         self.none = suitesettings.Empty('info', 'No download chosen', parent=self)    # over the tabs, until one is chosen
@@ -107,6 +110,8 @@ class DetailsPanel(QTabWidget):
             self.trackers_tree.clear()
             self.log_view.clear()
             self.thumb.hide()
+            self._thumb_url = ''
+            thumbs.loader().cancel(id(self))
         self.refresh(force=True)
 
     def refresh(self, force: bool = False):
@@ -142,10 +147,8 @@ class DetailsPanel(QTabWidget):
                                           if task.connections else '—')
 
         if task.thumbnail:
-            pixmap = thumbs.loader().request(task.thumbnail)
-            if pixmap is not None and not pixmap.isNull():
-                self.thumb.setPixmap(pixmap.scaled(192, 108, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                self.thumb.show()
+            self._thumb_url = task.thumbnail
+            self._load_thumbnail()
 
         tab = self.tabText(self.currentIndex())
         if tab == 'Files':
@@ -156,6 +159,26 @@ class DetailsPanel(QTabWidget):
             self._refresh_trackers(task)
         elif tab == 'Log':
             self._refresh_log(task)
+
+    def _thumb_box(self) -> tuple:
+        return thumbs.box(192, 108, thumbs.FIT, self.devicePixelRatioF())
+
+    def _load_thumbnail(self):
+        place = self._thumb_box()
+        pixmap = thumbs.loader().request(self._thumb_url, None, place, owner=id(self))
+        if pixmap is not None:
+            self._on_thumb(self._thumb_url, place, pixmap)
+
+    def _on_thumb(self, url: str, place: tuple, pixmap: QPixmap):
+        if url == self._thumb_url and place == self._thumb_box() and not pixmap.isNull():
+            self.thumb.setPixmap(thumbs.sized(pixmap, 192, 108, self.devicePixelRatioF()))
+            self.thumb.show()
+
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() == QEvent.DevicePixelRatioChange and self._thumb_url:
+            self._load_thumbnail()
+        return handled
 
     def _refresh_files(self, task):
         def show(files):
