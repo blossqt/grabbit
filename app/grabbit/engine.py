@@ -1092,6 +1092,7 @@ class Engine(QObject):
             paths = self._task_paths(task) if delete_files else []
             removed = time.time()
             gid = task.gid
+            waiting = self._take_back(task) if delete_files and paths and task.kind != KIND_MEDIA else []
             if gid:
                 self._submit(lambda g=gid: self._remove_gid(g))
             self.store.remove(task_id)
@@ -1105,8 +1106,31 @@ class Engine(QObject):
                 elif self.running or self.client:
                     self._clearing.append(_folder(task))
                     self._submit(functools.partial(over, folder=_folder(task)))
+                    for other in waiting:
+                        add = self._add_torrent_task if other.kind == KIND_TORRENT else self._add_uri_task
+                        add(other, paused=other.state == State.PAUSED)
         self.store.save(force=True)
         self._pump_media()
+
+    def _take_back(self, task: Task) -> list:
+        """Downloads for the same folder that aria2 holds but has not begun, taken from it again: with
+        this one gone, one of them could start on its file (_delete_when_over)."""
+        back = []
+        for other in list(self.store):
+            if (other is task or not other.gid or other.done or not self.client
+                    or other.kind not in (KIND_HTTP, KIND_IMAGE, KIND_TORRENT)
+                    or other.state not in (State.QUEUED, State.PAUSED)
+                    or not _overlap(_folder(other), _folder(task))):
+                continue
+            try:
+                now = self.client.call('aria2.tellStatus', other.gid, ['status', 'completedLength']) or {}
+            except Aria2Error:
+                continue
+            if now.get('status') in ('waiting', 'paused') and not int(now.get('completedLength') or 0):
+                self._remove_gid(other.gid)
+                other.gid = ''
+                back.append(other)
+        return back
 
     def _remove_gid(self, gid: str):
         try:
@@ -1138,19 +1162,22 @@ class Engine(QObject):
             if folder:
                 self._clearing.remove(folder)
 
+    def _being_cleared(self, task: Task) -> bool:
+        return any(_overlap(_folder(task), folder) for folder in list(self._clearing))
+
     def _wait_for_clearing(self, task: Task, add) -> bool:
         """Whether a removed download's file is still being deleted from this one's folder. If so,
         add(paused=...) is called once that is over."""
         if task.id in self._held:
             return True
-        if _folder(task) not in self._clearing:
+        if not self._being_cleared(task):
             return False
         self._held.add(task.id)
 
         def look():
             if self.store.get(task.id) is not task or not self.client:
                 self._held.discard(task.id)
-            elif _folder(task) in self._clearing:
+            elif self._being_cleared(task):
                 QTimer.singleShot(100, look)
             else:
                 self._held.discard(task.id)
@@ -1215,6 +1242,12 @@ class Engine(QObject):
 
 def _folder(task: Task) -> str:
     return os.path.normcase(os.path.abspath(task.save_dir))
+
+
+def _overlap(one: str, two: str) -> bool:
+    """Whether one folder is the other, or is inside it."""
+    one, two = os.path.join(one, ''), os.path.join(two, '')
+    return one.startswith(two) or two.startswith(one)
 
 
 def _gid_for(task: Task) -> str:

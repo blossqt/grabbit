@@ -148,6 +148,26 @@ class AddAgain(unittest.TestCase):
         wait(lambda: False, 2)
         self.assertEqual((os.listdir(self.folder), e._held, e._clearing), ([], set(), []))
 
+    def test_one_that_already_waited_with_the_same_file_name(self):
+        e = self.engine
+        e.settings.max_active_downloads = 1
+        e.apply_settings()
+        for start in (True, False):             # waiting for its turn, or paused and resumed at once
+            with self.subTest(start=start):
+                first = self.begin()
+                other = e.add_direct(self.base + '/b/file.bin', start=start)
+                wait(lambda: False, 1.2)
+                e.remove([first.id], delete_files=True)
+                if not start:
+                    e.resume([other.id])
+                self.check(other, '/b/file.bin')
+                e.remove([other.id], delete_files=True)
+                self.assertTrue(wait(lambda: not os.listdir(self.folder), 5), os.listdir(self.folder))
+
+    def test_folders_that_overlap(self):
+        for one, two, same in (('a/Pack', 'a', True), ('a', 'a/Pack', True), ('a', 'a', True), ('a', 'ab', False)):
+            self.assertEqual(engine._overlap(os.path.abspath(one), os.path.abspath(two)), same)
+
     def test_nothing_added(self):
         self.engine.remove([self.begin().id], delete_files=True)
         self.assertTrue(wait(lambda: not os.listdir(self.folder), 5), os.listdir(self.folder))
