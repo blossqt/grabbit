@@ -87,6 +87,8 @@ class Engine(QObject):
         self._media_queue: list = []
         self._media_gids: dict = {}        # aria2 gid -> task_id (parts of media jobs)
         self._looks: dict = {}             # task_id -> the look at its files under way (ondisk)
+        self._clearing: list = []          # folders a removed download's file is being deleted from
+        self._held: set = set()            # task_ids waiting for that before they start
 
         self._snapshot_ready.connect(self._apply_snapshot)
         self._media_event.connect(self._on_media_event)
@@ -344,6 +346,8 @@ class Engine(QObject):
         return task
 
     def _add_uri_task(self, task: Task, paused: bool = False):
+        if self._wait_for_clearing(task, functools.partial(self._add_uri_task, task)):
+            return
         options = {
             'dir': task.save_dir,
             'gid': _gid_for(task),
@@ -455,6 +459,8 @@ class Engine(QObject):
 
     def _add_torrent_task(self, task: Task, paused: bool = False, seed_only: bool = False,
                           verdict: str = ''):
+        if self._wait_for_clearing(task, functools.partial(self._add_torrent_task, task, seed_only=seed_only)):
+            return
         try:
             with open(task.torrent_file, 'rb') as handle:
                 data = handle.read()
@@ -918,8 +924,9 @@ class Engine(QObject):
                     task.completed_at = time.time()
                     finished.append(task.id)
                 if not task.file_path:
-                    self._resolve_file_path(task)
-                self._forget(task.gid)
+                    self._resolve_file_path(task)       # and then forgets it
+                else:
+                    self._forget(task.gid)
         elif state == 'removed':
             if task.state not in (State.PAUSED, State.COMPLETED):
                 task.state = State.PAUSED
@@ -953,7 +960,15 @@ class Engine(QObject):
             self.store.mark_dirty()
             self.tasks_updated.emit([task.id])
 
-        self.fetch_files(task, apply)
+        def work(gid=task.gid):
+            # In this order: once aria2 has forgotten a download, it can't say where the file is.
+            try:
+                files = self.client.call('aria2.getFiles', gid) or []
+            finally:
+                self._forget(gid)
+            self._deferred_result.emit(apply, files)
+
+        self._submit(work)
 
     def _on_metadata_ready(self, task: Task):
         """A magnet's metadata arrived: stash the .torrent and tell the UI."""
@@ -1006,7 +1021,7 @@ class Engine(QObject):
                 gid = task.gid
                 self._submit(lambda g=gid: self.client.call('aria2.forcePause', g))
                 task.state = State.PAUSED
-            elif task_id in self._looks:
+            elif task_id in self._looks or task_id in self._held:
                 task.state = State.PAUSED   # handed to aria2 paused once the look is done
             task.down_speed = task.up_speed = 0
             changed.append(task_id)
@@ -1075,18 +1090,21 @@ class Engine(QObject):
             if task_id in self._media_queue:
                 self._media_queue.remove(task_id)
             paths = self._task_paths(task) if delete_files else []
+            removed = time.time()
             gid = task.gid
             if gid:
                 self._submit(lambda g=gid: self._remove_gid(g))
             self.store.remove(task_id)
             self.task_removed.emit(task_id)
             if delete_files and paths:
+                over = functools.partial(self._delete_when_over, paths, job, task, removed)
                 if job:             # may take a while to end: not on a thread aria2 needs
-                    threading.Thread(target=self._guard, daemon=True,
-                                     args=(functools.partial(self._delete_when_over, paths, job, task, time.time()),)
-                                     ).start()
-                else:
-                    self._submit(lambda p=paths: self._delete_paths(p))
+                    threading.Thread(target=self._guard, daemon=True, args=(over,)).start()
+                elif task.kind == KIND_MEDIA:
+                    self._submit(over)
+                elif self.running or self.client:
+                    self._clearing.append(_folder(task))
+                    self._submit(functools.partial(over, folder=_folder(task)))
         self.store.save(force=True)
         self._pump_media()
 
@@ -1103,17 +1121,46 @@ class Engine(QObject):
     def _task_paths(self, task: Task) -> list:
         return task_paths(task, self.client)
 
-    def _delete_when_over(self, paths, job, task, removed):
-        job.join(15)  # Windows will not move a file yt-dlp still has open
-        if any(t.added_at >= removed and (t.source, t.save_dir) == (task.source, task.save_dir)
-               for t in list(self.store)):
-            return      # added again meanwhile: what is there now is the new one's
-        self._delete_paths(paths)
+    def _delete_when_over(self, paths, job, task, removed, folder=''):
+        """Delete what a removed download left. Another one for the same folder is only handed to
+        aria2 after that (_wait_for_clearing): it would go on from the old file, whatever is in it,
+        and then lose it here."""
+        try:
+            if job:
+                job.join(15)  # Windows will not move a file yt-dlp still has open
+            time.sleep(0.6)   # let aria2 close its handles first
+            if task.kind == KIND_MEDIA and any(
+                    t.added_at >= removed and (t.source, t.save_dir) == (task.source, task.save_dir)
+                    for t in list(self.store)):
+                return      # added again meanwhile: what is there now is the new one's
+            send_to_recycle_bin(paths)
+        finally:
+            if folder:
+                self._clearing.remove(folder)
 
-    @staticmethod
-    def _delete_paths(paths):
-        time.sleep(0.6)  # let aria2 close its handles first
-        send_to_recycle_bin(paths)
+    def _wait_for_clearing(self, task: Task, add) -> bool:
+        """Whether a removed download's file is still being deleted from this one's folder. If so,
+        add(paused=...) is called once that is over."""
+        if task.id in self._held:
+            return True
+        if _folder(task) not in self._clearing:
+            return False
+        self._held.add(task.id)
+
+        def look():
+            if self.store.get(task.id) is not task or not self.client:
+                self._held.discard(task.id)
+            elif _folder(task) in self._clearing:
+                QTimer.singleShot(100, look)
+            else:
+                self._held.discard(task.id)
+                add(paused=task.state == State.PAUSED)
+                self.store.mark_dirty()
+                self.tasks_updated.emit([task.id])
+                self._quickly()
+
+        QTimer.singleShot(100, look)
+        return True
 
     def set_speed_limits(self, download_kib: int, upload_kib: int):
         self.settings.download_limit_kib = max(0, int(download_kib))
@@ -1164,6 +1211,10 @@ class Engine(QObject):
             self._deferred_result.emit(callback, status)
 
         self._submit(work)
+
+
+def _folder(task: Task) -> str:
+    return os.path.normcase(os.path.abspath(task.save_dir))
 
 
 def _gid_for(task: Task) -> str:
