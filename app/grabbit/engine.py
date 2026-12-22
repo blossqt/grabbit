@@ -21,7 +21,8 @@ from .paths import find_tool, logs_dir, torrents_dir
 from .tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
                     BUSY_STATES, CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, task_paths)
 from .torrentmeta import parse_magnet, parse_torrent, select_file_spec
-from .util import ipv6_available, safe_filename, send_to_recycle_bin, site_name, unique_path
+from .util import (ipv6_available, safe_filename, send_to_recycle_bin, site_name, sweep_clips,
+                   unique_path)
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +87,8 @@ class Engine(QObject):
         self._media_queue: list = []
         self._media_gids: dict = {}        # aria2 gid -> task_id (parts of media jobs)
         self._looks: dict = {}             # task_id -> the look at its files under way (ondisk)
+        self._clearing: list = []          # folders a removed download's file is being deleted from
+        self._held: set = set()            # task_ids waiting for that before they start
 
         self._snapshot_ready.connect(self._apply_snapshot)
         self._media_event.connect(self._on_media_event)
@@ -100,6 +103,7 @@ class Engine(QObject):
 
     # ------------------------------------------------------------------ setup
     def start(self) -> bool:
+        threading.Thread(target=sweep_clips, name='grabbit-sweep', daemon=True).start()
         exe = find_tool('aria2c')
         if not exe:
             self.engine_message.emit('error', 'aria2c.exe was not found next to Grabbit.')
@@ -342,6 +346,8 @@ class Engine(QObject):
         return task
 
     def _add_uri_task(self, task: Task, paused: bool = False):
+        if self._wait_for_clearing(task, functools.partial(self._add_uri_task, task)):
+            return
         options = {
             'dir': task.save_dir,
             'gid': _gid_for(task),
@@ -453,6 +459,8 @@ class Engine(QObject):
 
     def _add_torrent_task(self, task: Task, paused: bool = False, seed_only: bool = False,
                           verdict: str = ''):
+        if self._wait_for_clearing(task, functools.partial(self._add_torrent_task, task, seed_only=seed_only)):
+            return
         try:
             with open(task.torrent_file, 'rb') as handle:
                 data = handle.read()
@@ -916,8 +924,9 @@ class Engine(QObject):
                     task.completed_at = time.time()
                     finished.append(task.id)
                 if not task.file_path:
-                    self._resolve_file_path(task)
-                self._forget(task.gid)
+                    self._resolve_file_path(task)       # and then forgets it
+                else:
+                    self._forget(task.gid)
         elif state == 'removed':
             if task.state not in (State.PAUSED, State.COMPLETED):
                 task.state = State.PAUSED
@@ -951,7 +960,15 @@ class Engine(QObject):
             self.store.mark_dirty()
             self.tasks_updated.emit([task.id])
 
-        self.fetch_files(task, apply)
+        def work(gid=task.gid):
+            # In this order: once aria2 has forgotten a download, it can't say where the file is.
+            try:
+                files = self.client.call('aria2.getFiles', gid) or []
+            finally:
+                self._forget(gid)
+            self._deferred_result.emit(apply, files)
+
+        self._submit(work)
 
     def _on_metadata_ready(self, task: Task):
         """A magnet's metadata arrived: stash the .torrent and tell the UI."""
@@ -1004,7 +1021,7 @@ class Engine(QObject):
                 gid = task.gid
                 self._submit(lambda g=gid: self.client.call('aria2.forcePause', g))
                 task.state = State.PAUSED
-            elif task_id in self._looks:
+            elif task_id in self._looks or task_id in self._held:
                 task.state = State.PAUSED   # handed to aria2 paused once the look is done
             task.down_speed = task.up_speed = 0
             changed.append(task_id)
@@ -1068,24 +1085,52 @@ class Engine(QObject):
                 continue
             job = self._media_jobs.get(task_id)
             if job:
+                job.discard = delete_files
                 job.cancel()
             if task_id in self._media_queue:
                 self._media_queue.remove(task_id)
             paths = self._task_paths(task) if delete_files else []
+            removed = time.time()
             gid = task.gid
+            waiting = self._take_back(task) if delete_files and paths and task.kind != KIND_MEDIA else []
             if gid:
                 self._submit(lambda g=gid: self._remove_gid(g))
             self.store.remove(task_id)
             self.task_removed.emit(task_id)
             if delete_files and paths:
+                over = functools.partial(self._delete_when_over, paths, job, task, removed)
                 if job:             # may take a while to end: not on a thread aria2 needs
-                    threading.Thread(target=self._guard, daemon=True,
-                                     args=(functools.partial(self._delete_when_over, paths, job, task, time.time()),)
-                                     ).start()
-                else:
-                    self._submit(lambda p=paths: self._delete_paths(p))
+                    threading.Thread(target=self._guard, daemon=True, args=(over,)).start()
+                elif task.kind == KIND_MEDIA:
+                    self._submit(over)
+                elif self.running or self.client:
+                    self._clearing.append(_folder(task))
+                    self._submit(functools.partial(over, folder=_folder(task)))
+                    for other in waiting:
+                        add = self._add_torrent_task if other.kind == KIND_TORRENT else self._add_uri_task
+                        add(other, paused=other.state == State.PAUSED)
         self.store.save(force=True)
         self._pump_media()
+
+    def _take_back(self, task: Task) -> list:
+        """Downloads for the same folder that aria2 holds but has not begun, taken from it again: with
+        this one gone, one of them could start on its file (_delete_when_over)."""
+        back = []
+        for other in list(self.store):
+            if (other is task or not other.gid or other.done or not self.client
+                    or other.kind not in (KIND_HTTP, KIND_IMAGE, KIND_TORRENT)
+                    or other.state not in (State.QUEUED, State.PAUSED)
+                    or not _overlap(_folder(other), _folder(task))):
+                continue
+            try:
+                now = self.client.call('aria2.tellStatus', other.gid, ['status', 'completedLength']) or {}
+            except Aria2Error:
+                continue
+            if now.get('status') in ('waiting', 'paused') and not int(now.get('completedLength') or 0):
+                self._remove_gid(other.gid)
+                other.gid = ''
+                back.append(other)
+        return back
 
     def _remove_gid(self, gid: str):
         try:
@@ -1100,17 +1145,49 @@ class Engine(QObject):
     def _task_paths(self, task: Task) -> list:
         return task_paths(task, self.client)
 
-    def _delete_when_over(self, paths, job, task, removed):
-        job.join(15)  # Windows will not move a file yt-dlp still has open
-        if any(t.added_at >= removed and (t.source, t.save_dir) == (task.source, task.save_dir)
-               for t in list(self.store)):
-            return      # added again meanwhile: what is there now is the new one's
-        self._delete_paths(paths)
+    def _delete_when_over(self, paths, job, task, removed, folder=''):
+        """Delete what a removed download left. Another one for the same folder is only handed to
+        aria2 after that (_wait_for_clearing): it would go on from the old file, whatever is in it,
+        and then lose it here."""
+        try:
+            if job:
+                job.join(15)  # Windows will not move a file yt-dlp still has open
+            time.sleep(0.6)   # let aria2 close its handles first
+            if task.kind == KIND_MEDIA and any(
+                    t.added_at >= removed and (t.source, t.save_dir) == (task.source, task.save_dir)
+                    for t in list(self.store)):
+                return      # added again meanwhile: what is there now is the new one's
+            send_to_recycle_bin(paths)
+        finally:
+            if folder:
+                self._clearing.remove(folder)
 
-    @staticmethod
-    def _delete_paths(paths):
-        time.sleep(0.6)  # let aria2 close its handles first
-        send_to_recycle_bin(paths)
+    def _being_cleared(self, task: Task) -> bool:
+        return any(_overlap(_folder(task), folder) for folder in list(self._clearing))
+
+    def _wait_for_clearing(self, task: Task, add) -> bool:
+        """Whether a removed download's file is still being deleted from this one's folder. If so,
+        add(paused=...) is called once that is over."""
+        if task.id in self._held:
+            return True
+        if not self._being_cleared(task):
+            return False
+        self._held.add(task.id)
+
+        def look():
+            if self.store.get(task.id) is not task or not self.client:
+                self._held.discard(task.id)
+            elif self._being_cleared(task):
+                QTimer.singleShot(100, look)
+            else:
+                self._held.discard(task.id)
+                add(paused=task.state == State.PAUSED)
+                self.store.mark_dirty()
+                self.tasks_updated.emit([task.id])
+                self._quickly()
+
+        QTimer.singleShot(100, look)
+        return True
 
     def set_speed_limits(self, download_kib: int, upload_kib: int):
         self.settings.download_limit_kib = max(0, int(download_kib))
@@ -1161,6 +1238,16 @@ class Engine(QObject):
             self._deferred_result.emit(callback, status)
 
         self._submit(work)
+
+
+def _folder(task: Task) -> str:
+    return os.path.normcase(os.path.abspath(task.save_dir))
+
+
+def _overlap(one: str, two: str) -> bool:
+    """Whether one folder is the other, or is inside it."""
+    one, two = os.path.join(one, ''), os.path.join(two, '')
+    return one.startswith(two) or two.startswith(one)
 
 
 def _gid_for(task: Task) -> str:

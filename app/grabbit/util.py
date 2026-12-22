@@ -3,14 +3,41 @@
 import ctypes
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlparse
 
 # Everything below the formatting helpers is shared with the Android build,
 # where ctypes.wintypes does not exist - the Windows pieces stay lazy.
 IS_WINDOWS = os.name == 'nt'
+
+# --------------------------------------------------------------------------- leftovers
+
+# The temporary folder a GIF's first seconds are fetched into (media.py).
+CLIP_PREFIX = 'grabbit-clip-'
+
+
+def sweep_clips(older_than: float = 24 * 3600) -> None:
+    """Remove the folders left by a Grabbit that was closed mid-fetch. Only ones nothing
+    has been written to for a day: another Grabbit may be at work in a newer one."""
+    root = tempfile.gettempdir()
+    try:
+        names = [n for n in os.listdir(root) if n.startswith(CLIP_PREFIX)]
+    except OSError:
+        return
+    for name in names:
+        folder = os.path.join(root, name)
+        try:
+            newest = max(os.path.getmtime(p) for p in
+                         [folder, *(os.path.join(folder, n) for n in os.listdir(folder))])
+        except OSError:
+            continue
+        if time.time() - newest > older_than:
+            shutil.rmtree(folder, ignore_errors=True)
+
 
 # --------------------------------------------------------------------------- formatting
 

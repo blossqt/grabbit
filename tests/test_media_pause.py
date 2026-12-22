@@ -32,6 +32,7 @@ from yt_dlp.downloader import ism  # noqa: E402
 
 AES = Cryptodome.AES if Cryptodome else None
 
+import winsim  # noqa: E402
 from grabbit import media, paths  # noqa: E402
 from grabbit.tasks import CANT_PAUSE_NOTE, KIND_MEDIA, State, Task  # noqa: E402
 
@@ -389,6 +390,36 @@ class SameBytesTests(DownloadBase):
                 e.remove([task.id], delete_files=True)
                 self.assertTrue(wait(lambda: not e._media_jobs and not os.listdir(folder), 10),
                                 f'paused={paused}: {os.listdir(folder)}')
+
+    def test_deleted_and_added_again_under_another_name_leaves_no_part(self):
+        """The engine deletes nothing once the link is back in the list: at another quality
+        it is another file, and the old .part has to go with its own job - with the files
+        it has open locked, as Windows has them. In fragments, and in one piece."""
+        from grabbit import engine
+
+        def delete(paths):              # rather than fill the Recycle Bin
+            for path in filter(os.path.exists, paths):
+                os.remove(path)
+        real, engine.send_to_recycle_bin = engine.send_to_recycle_bin, delete
+        self.addCleanup(setattr, engine, 'send_to_recycle_bin', real)
+        for stream, settings in (('plain', {}), ('file', {'media_via_aria2': False})):
+            for paused in (True, False):
+                with self.subTest(stream=stream, paused=paused), winsim.locked():
+                    self.server.delay = 0.05
+                    e = self.make(8, **settings)
+                    first = add(e, self.base, stream)
+                    self.pause(e, first, 3 * SIZE)
+                    if not paused:
+                        e.resume([first.id])
+                    old = e._media_jobs[first.id]
+                    e.remove([first.id], delete_files=True)
+                    self.server.delay = 0
+                    e.settings.filename_template = 'again %(title)s.%(ext)s'
+                    again = add(e, self.base, stream)
+                    self.finish(again)
+                    folder = e.settings.download_dir
+                    self.assertTrue(wait(lambda: not old.is_alive() and not e._media_jobs and os.listdir(folder)
+                                         == [os.path.basename(again.file_path)], 10), os.listdir(folder))
 
     def test_cancel_while_paused(self):
         self.server.delay = 0.02
