@@ -45,8 +45,13 @@ fi
 
 mkdir -p "$obj"
 cd "$obj"
-if [ ! -f Makefile ] || [ "$src/configure" -nt Makefile ]; then
+if [ ! -f Makefile ] || [ "$src/configure" -nt Makefile ] || [ "$here/build_aria2.sh" -nt Makefile ]; then
   echo ">> configure"
+  # What was compiled with other flags has to go: make would keep it.
+  if [ -f Makefile ]; then make -s clean; fi
+  # aria2's asserts and errors name their source files in full, which put this PC's user folder in
+  # every release's aria2c.exe. Named from aria2/ instead.
+  short="-ffile-prefix-map=$(cygpath -m "$src")=aria2 -ffile-prefix-map=$src=aria2"
   "$src/configure" \
     --disable-nls \
     --without-included-gettext \
@@ -62,8 +67,8 @@ if [ ! -f Makefile ] || [ "$src/configure" -nt Makefile ]; then
     --without-libgcrypt \
     --without-libnettle \
     ARIA2_STATIC=yes \
-    CFLAGS="-O2 -g0" \
-    CXXFLAGS="-O2 -g0" \
+    CFLAGS="-O2 -g0 $short" \
+    CXXFLAGS="-O2 -g0 $short" \
     LDFLAGS="-static -static-libgcc -static-libstdc++"
 fi
 

@@ -287,6 +287,12 @@ def require_shared_files_current() -> None:
              '--sync, commit, then release:\n   ' + '\n   '.join(mine))
 
 
+def leakcheck(*args) -> None:
+    """build\\leakcheck.py: a release is public for good, so nothing personal may be in it."""
+    if subprocess.run([sys.executable, str(HERE / 'leakcheck.py'), *map(str, args)], cwd=ROOT).returncode != 0:
+        fail('personal details would have been published - see above')
+
+
 def require_clean_and_pushed() -> str:
     if run('git', 'status', '--porcelain').stdout.strip():
         fail('there are uncommitted changes - commit or stash them first, so the release '
@@ -675,6 +681,8 @@ def main() -> int:
         if not updates.is_newer(args.version, version) and args.version != version:
             fail(f'{args.version} is not newer than {version}')
     require_shared_files_current()
+    leakcheck('--install')
+    leakcheck()
     head = require_clean_and_pushed()
     # Before anything slow: a release that cannot be signed is not worth building.
     secret = load_update_key()
@@ -706,6 +714,11 @@ def main() -> int:
     else:
         notes = args.notes or default_notes(previous)
 
+    with tempfile.TemporaryDirectory() as folder:
+        said = Path(folder) / 'release-notes.md'
+        said.write_text(notes, encoding='utf-8')
+        leakcheck('--text', said)
+
     run_checks()
     files = []
     if version != project_version():
@@ -715,6 +728,9 @@ def main() -> int:
     else:
         archive = build_windows(version, head, build=not args.no_build)
         apk, apk_version = apk_for(version, head, args.dry_run)
+        say('checking the packages for personal details')
+        leakcheck('--zip', archive)
+        leakcheck('--zip', apk)
         say('signing the release')
         files = [archive, write_checksum(archive), apk, write_checksum(apk),
                  *sign_release(version, notes, archive, apk, secret, apk_version)]
