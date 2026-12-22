@@ -25,6 +25,7 @@ from .columns import FittingHeader
 from .details import DetailsPanel
 from .settings_dialog import SettingsDialog
 from .speedgraph import SpeedGraph
+from .suitebloom import Blossom
 from .torrent_dialog import TorrentFilesDialog
 from .transfer_model import (COL_NAME, COL_PROGRESS, ProgressDelegate, TASK_ID_ROLE,
                              TransferFilter, TransferModel)
@@ -76,7 +77,10 @@ class MainWindow(QMainWindow):
 
     def __init__(self, engine, settings):
         super().__init__()
-        theme.frost(self, backdrop=theme.BACKDROP)
+        theme.frost(self)
+        # A weeping cherry up close in the top right corner, under the toolbar, list and status bar: it
+        # sways while the window is the one in use (suitebloom.py).
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.92, 0.65))
         self.setProperty('_suite_place', False)     # it keeps its own size and place (settings.window_geometry)
         self.engine = engine
         self.settings = settings
