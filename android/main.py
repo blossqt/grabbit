@@ -39,8 +39,9 @@ from kivy.graphics import Color, Rectangle                  # noqa: E402
 from kivy.logger import Logger                              # noqa: E402
 from kivy.metrics import dp                                 # noqa: E402
 from kivy.uix.boxlayout import BoxLayout                    # noqa: E402
+from kivy.uix.floatlayout import FloatLayout                # noqa: E402
 from kivy.uix.label import Label                            # noqa: E402
-from kivy.uix.scrollview import ScrollView                  # noqa: E402
+from kivy.uix.modalview import ModalView                    # noqa: E402
 from kivy.uix.widget import Widget                          # noqa: E402
 from kivy.utils import platform                             # noqa: E402
 
@@ -53,11 +54,14 @@ from grabbit_mobile import paths                            # noqa: E402
 from grabbit_mobile.files import finished, finished_files   # noqa: E402
 from grabbit_mobile.remote import RemoteEngine              # noqa: E402
 from grabbit_mobile.ui import motion, theme                 # noqa: E402
+from grabbit_mobile.ui.blossom import Blossom               # noqa: E402
 from grabbit_mobile.ui.choose import ChoosePage             # noqa: E402
 from grabbit_mobile.ui.details import DetailsSheet          # noqa: E402
-from grabbit_mobile.ui.graph import SpeedGraph              # noqa: E402
+from grabbit_mobile.ui.graph import Histories, SpeedGraph   # noqa: E402
 from grabbit_mobile.ui.linkbox import LinkBox               # noqa: E402
-from grabbit_mobile.ui.rows import TaskRow                  # noqa: E402
+from grabbit_mobile.ui.rows import (ListNotice, TaskList, TaskRow,  # noqa: E402
+                                    TroubleBanner)
+from grabbit_mobile.ui.scrolling import TouchScroll         # noqa: E402
 from grabbit_mobile.ui.widgets import (HAIRLINE, Card, Chip, Dialog, FlatButton,  # noqa: E402
                                        Handle, IconButton, TapLabel)
 
@@ -75,6 +79,16 @@ KIND_FILTERS = [('all', 'Everything'), ('torrent', 'Torrents'), ('video', 'Video
 
 DOWNLOADING_STATES = (State.DOWNLOADING, State.QUEUED, State.METADATA,
                       State.EXTRACTING, State.PROCESSING)
+
+# The status filter a download in each state shows under, besides All.
+STATUS_OF = {State.SEEDING: 'seeding', State.COMPLETED: 'completed', State.PAUSED: 'paused',
+             State.ERROR: 'error', **dict.fromkeys(DOWNLOADING_STATES, 'downloading')}
+
+# The once-a-second tick redraws the list only when nothing has for this long:
+# while the downloader is answering, its news has done that already.
+STALE = 1.5
+# The blossom rests this long after the last movement of a list.
+SETTLE = 0.3
 
 # Coming back to the app asks for updates again once this many seconds have
 # passed since the last check (on_resume).
@@ -169,6 +183,8 @@ class GrabbitApp(App):
         use_system_font(paths.data_dir() / 'fonts.json')
         Window.clearcolor = theme.SURFACE
         self.settings = Settings.load()
+        # However much news arrives in a frame, the list is drawn once for it.
+        self._refresh_trigger = Clock.create_trigger(lambda *_: self.refresh())
         # The downloads run in a process of their own, which outlives this
         # window - closing it, swiping Grabbit away, leaves them running
         # (grabbit_mobile/host.py). This asks it for everything (remote.py).
@@ -176,8 +192,12 @@ class GrabbitApp(App):
                                    on_change=self._schedule_refresh,
                                    on_message=self._schedule_message,
                                    schedule=lambda fn: Clock.schedule_once(lambda *_: fn(), 0))
-        self._rows = {}
         self._insets = (0, 0)
+        self._refreshed = 0.0       # when the list was last drawn
+        self._refresh_owed = False
+        self._known = None          # the downloads there were then, by id
+        self._matching = []         # those the filters show, top first
+        self.history = Histories()  # the graph's, kept whether it is shown or not
         self.page = None            # the one asking what to make of a link
         self.selected_id = ''
         self.status_filter = 'all'
@@ -191,9 +211,10 @@ class GrabbitApp(App):
         root = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
         self.root_box = root
         # While downloads are being picked out, the title bar says how many
-        # and the footer becomes what to do with them.
+        # and the footer becomes what to do with them. Neither is made until
+        # then, nor the update banner or the graph until there is one to show.
         self.top_bar = self._build_top_bar()
-        self.choose_bar = self._build_choose_bar()
+        self.choose_bar = self.choose_actions = None
         self.top_slot = BoxLayout(size_hint_y=None, height=self.top_bar.height)
         self.top_slot.add_widget(self.top_bar)
         root.add_widget(self.top_slot)
@@ -204,22 +225,18 @@ class GrabbitApp(App):
         self._update_answer = None
         self._update_declined = set()       # "Later", until Grabbit next starts
         self._update_checking = False
+        self._updating = False              # one is being downloaded and handed on
         self._last_update_check = 0.0
-        self.update_banner = self._build_update_banner()
+        self.update_banner = None
         self.update_slot = BoxLayout(size_hint_y=None, height=0)
         root.add_widget(self.update_slot)
         root.add_widget(self._build_add_row())
 
-        self.graph = SpeedGraph(store=self.engine.store, size_hint_y=None,
-                                height=dp(200))
-        self.graph_handle = DragHandle(on_drag=self._resize_graph)
-        self.graph_pane = BoxLayout(orientation='vertical', spacing=dp(2))
-        self.graph_pane.add_widget(self.graph)
-        self.graph_pane.add_widget(self.graph_handle)
         # The pane lives in a slot that is emptied when the graph is off.
         # Leaving it in place at zero height does not work: its children keep
         # their own heights, so they stay laid out over whatever is above
         # them, invisible and still taking every touch meant for the chips.
+        self.graph = self.graph_pane = None
         self.graph_slot = BoxLayout(size_hint_y=None, height=0)
         self.graph_slot.bind(height=self._graph_follows)
         self._graph_moving = None
@@ -236,11 +253,16 @@ class GrabbitApp(App):
         self.message.bind(size=lambda widget, value: setattr(widget, 'text_size', value))
         root.add_widget(self.message)
 
-        self.scroll = ScrollView()
-        self.list = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(8))
-        self.list.bind(minimum_height=self.list.setter('height'))
+        # The list, with what there is to say about it in its place when it
+        # has nothing in it, and above it when the downloader is in trouble.
+        self.list_slot = BoxLayout(orientation='vertical', spacing=dp(8))
+        self.scroll = TouchScroll()
+        self.list = TaskList(self.scroll, self._make_row, self._show_row)
+        self._rows = self.list.rows         # the rows there are, by download
         self.scroll.add_widget(self.list)
-        root.add_widget(self.scroll)
+        self.list_slot.add_widget(self.scroll)
+        self.notice = self.trouble = None
+        root.add_widget(self.list_slot)
 
         # It carries this copy's version, and touching it asks whether there
         # is a newer one - the phone's Help › Check for updates.
@@ -249,10 +271,21 @@ class GrabbitApp(App):
                                halign='center', valign='middle')
         self.footer.bind(size=lambda widget, value: setattr(widget, 'text_size', value))
         self.footer.bind(on_release=lambda *_: self.check_for_updates(manual=True))
-        self.choose_actions = self._build_choose_actions()
         self.bottom_slot = BoxLayout(size_hint_y=None, height=self.footer.height)
         self.bottom_slot.add_widget(self.footer)
         root.add_widget(self.bottom_slot)
+
+        # The blossom lies behind everything, and holds still while a list
+        # moves or a page is over it.
+        shell = FloatLayout()
+        self.blossom = Blossom(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        root.size_hint, root.pos_hint = (1, 1), {'x': 0, 'y': 0}
+        shell.add_widget(self.blossom)
+        shell.add_widget(root)
+        self._scrolling = self._resting_blossom = False
+        self._scroll_over = Clock.create_trigger(self._scroll_ended, SETTLE)
+        self.scroll.bind(scroll_y=self._scrolled)
+        self.filter_strip.bind(scroll_x=self._scrolled)
 
         self.details = None         # made the first time one is opened
         self.settings_page = None   # while Settings is open
@@ -275,8 +308,7 @@ class GrabbitApp(App):
         Window.bind(on_resize=surface_changed, keyboard_height=surface_changed)
         # Back leaves picking downloads before it leaves the app.
         Window.bind(on_keyboard=self._on_key)
-        Clock.schedule_interval(lambda *_: self.refresh(), 1.0)
-        self._refresh_owed = False
+        Clock.schedule_interval(self._tick, 1.0)
         Window.fbind('children', self._after_closing)
         # The first check comes as soon as the app is on screen (_on_screen);
         # after that twice a day while open, and each time it is opened again
@@ -286,9 +318,11 @@ class GrabbitApp(App):
         # that frame is on screen, which leaves a moment of black between the
         # two. The app takes it down itself, once the frame is there.
         EventLoop.remove_android_splash = lambda *_: None
+        # The list as it was left is on the phone already: in the first frame.
+        self.refresh()
         self._built = time.monotonic()
         Window.bind(on_flip=self._first_frame)
-        return root
+        return shell
 
     def _first_frame(self, *_):
         """The first frame is drawn; it is on screen by the next."""
@@ -315,6 +349,7 @@ class GrabbitApp(App):
         self._start_engine()
         self.check_for_updates()            # every launch asks, straight away
         self.input.ready()
+        self.blossom.start()
         # Whatever part of the window the app does not draw - behind a
         # keyboard as it slides in, around a surface Android has moved - is
         # the app's own colour rather than black.
@@ -434,7 +469,8 @@ class GrabbitApp(App):
         return row
 
     def _build_filters(self):
-        strip = ScrollView(size_hint_y=None, height=dp(40), do_scroll_y=False, bar_width=0)
+        strip = self.filter_strip = TouchScroll(size_hint_y=None, height=dp(40),
+                                                do_scroll_y=False, bar_width=0)
         row = BoxLayout(size_hint_x=None, spacing=dp(8), height=dp(40))
         row.bind(minimum_width=row.setter('width'))
         self._status_chips = {}
@@ -659,7 +695,34 @@ class GrabbitApp(App):
                 ('Open settings', 'primary', open_all_files_settings)]).open()
 
     def _schedule_refresh(self):
-        Clock.schedule_once(lambda *_: self.refresh(), 0)
+        self._refresh_trigger()
+
+    def _tick(self, *_):
+        """Once a second: the graph's next sample, and a redraw of the list if
+        nothing else has drawn it lately."""
+        stats = self.engine.stats
+        self.history.push(stats.get('download_speed') or 0, stats.get('upload_speed') or 0)
+        self.history.push_tasks(self.engine.store)
+        if time.monotonic() - self._refreshed >= STALE:
+            self.refresh()
+        if self.graph_shown and not self._closing() and not self._entering():
+            self.graph.refresh()
+
+    def _scrolled(self, *_):
+        self._scrolling = True
+        self._scroll_over.cancel()
+        self._scroll_over()
+        self._rest_blossom()
+
+    def _scroll_ended(self, *_):
+        self._scrolling = False
+        self._rest_blossom()
+
+    def _rest_blossom(self):
+        busy = self._scrolling or any(isinstance(child, ModalView) for child in Window.children)
+        if busy != self._resting_blossom:
+            self._resting_blossom = busy
+            self.blossom.set_busy(busy)
 
     def _schedule_message(self, level, text):
         def show(*_):
@@ -685,15 +748,20 @@ class GrabbitApp(App):
         """
         if self.page is not None:
             self.page.dismiss()
-        page = ChoosePage(url, self.settings, on_choose=self._chosen, insets=self._insets)
+
+        def read(page):
+            self.engine.analyze_link(
+                url, lambda result: Clock.schedule_once(lambda *_: page.show(result)))
+
+        page = ChoosePage(url, self.settings, on_choose=self._chosen, insets=self._insets,
+                          on_retry=read)            # its Retry: the same link again
         page.bind(on_dismiss=lambda *_: self._page_closed(page))
         self.page = page
         page.open()
         # Reading a link is Python on a thread of this process, and it takes the
         # interpreter from the interface. Left to run from the start it takes
         # the frames of the page sliding in - nearly all of them, on a phone.
-        page.when_settled(lambda: self.engine.analyze_link(
-            url, lambda result: Clock.schedule_once(lambda *_: page.show(result))))
+        page.when_settled(lambda: read(page))
 
     def _page_closed(self, page):
         if self.page is page:
@@ -738,15 +806,32 @@ class GrabbitApp(App):
         self.status_filter = key
         for option, chip in self._status_chips.items():
             chip.set_selected(option == key)
-        self.refresh()
-        motion.fade_in(self.list, motion.CHANGE)
+        self._filtered()
 
     def _choose_kind(self, key: str):
         self.kind_filter = key
         for option, chip in self._kind_chips.items():
             chip.set_selected(option == key)
+        self._filtered()
+
+    def _filtered(self):
+        """A filter was chosen: what it shows, from the top."""
+        self.list.to_top()
         self.refresh()
         motion.fade_in(self.list, motion.CHANGE)
+
+    def _clear_filter(self):
+        self._choose_status('all')
+        self._choose_kind('all')
+
+    def _build_graph(self):
+        self.graph = SpeedGraph(store=self.engine.store, history=self.history, size_hint_y=None,
+                                height=dp(200))
+        self.graph.task_id = self.selected_id
+        self.graph_handle = DragHandle(on_drag=self._resize_graph)
+        self.graph_pane = BoxLayout(orientation='vertical', spacing=dp(2))
+        self.graph_pane.add_widget(self.graph)
+        self.graph_pane.add_widget(self.graph_handle)
 
     def show_graph(self, visible: bool):
         """The sidebar's Speed graph entry, as a chip."""
@@ -757,8 +842,11 @@ class GrabbitApp(App):
         slot = self.graph_slot
         self._stop_graph()
         target = height + dp(26) if self.graph_shown else 0
-        if self.graph_shown and self.graph_pane.parent is None:
-            slot.add_widget(self.graph_pane)
+        if self.graph_shown:
+            if self.graph is None:
+                self._build_graph()
+            if self.graph_pane.parent is None:
+                slot.add_widget(self.graph_pane)
         if slot.get_root_window() is None:
             slot.height = target
             self._graph_gone()
@@ -771,6 +859,8 @@ class GrabbitApp(App):
 
     def _graph_follows(self, _, height):
         """The graph as tall as its slot allows, seen as far as it has opened."""
+        if self.graph is None:
+            return
         self.graph.height = max(0, height - dp(26))
         self.graph_pane.opacity = min(1.0, height / max(1, self._graph_height + dp(26)))
 
@@ -787,11 +877,17 @@ class GrabbitApp(App):
     # -------------------------------------------------------------- updates
     def show_update(self, answer):
         """Show the banner for a check that found a newer Grabbit, or clear it."""
+        # A check can answer while that update is already on its way, when the
+        # banner's Get it would do nothing.
+        if self._updating and answer is not None:
+            return
         self._update_answer = answer if answer is not None and answer.available else None
         self.update_slot.clear_widgets()
         if self._update_answer is None:
             self.update_slot.height = 0
             return
+        if self.update_banner is None:
+            self.update_banner = self._build_update_banner()
         self.update_label.text = f'Grabbit {answer.latest} is out'
         self.update_note.text = f'You have {APP_VERSION}'
         if self.update_banner.parent is None:
@@ -856,7 +952,7 @@ class GrabbitApp(App):
         and hand it to Android's installer - which asks to confirm, as it must.
         If that cannot be done, the browser fetches it instead."""
         answer = self._update_answer
-        if answer is None or answer.asset is None or getattr(self, '_updating', False):
+        if answer is None or answer.asset is None or self._updating:
             return
         self._updating, self._installing_answer = True, answer
         self.show_update(None)
@@ -899,12 +995,14 @@ class GrabbitApp(App):
         self.show_update(getattr(self, '_installing_answer', None))
 
     def on_pause(self):
+        self.blossom.stop()
         # Off screen, the window stops asking the downloader how things are,
         # which lets it end itself once there is nothing left to do.
         self.engine.set_active(False)
         return True
 
     def on_resume(self):
+        self.blossom.start()
         self.engine.set_active(True)
         # Opening Grabbit again counts as launching it, since a phone keeps an
         # app in memory for days: ask again - unless it asked a moment ago, as
@@ -927,7 +1025,8 @@ class GrabbitApp(App):
 
     def select_task(self, task_id: str):
         self.selected_id = '' if task_id == self.selected_id else task_id
-        self.graph.select(self.selected_id)
+        if self.graph is not None:
+            self.graph.select(self.selected_id)
         self.refresh()
 
     def open_settings(self):
@@ -994,7 +1093,8 @@ class GrabbitApp(App):
             self.engine.remove(gone, delete_files=delete_files)
             if self.selected_id in gone:
                 self.selected_id = ''
-                self.graph.select('')
+                if self.graph is not None:
+                    self.graph.select('')
             if then is not None:
                 then()
             self._schedule_refresh()
@@ -1071,6 +1171,9 @@ class GrabbitApp(App):
             self.hands.held()
         self.choosing = True
         self.chosen = {task_id}
+        if self.choose_bar is None:
+            self.choose_bar = self._build_choose_bar()
+            self.choose_actions = self._build_choose_actions()
         self.top_slot.clear_widgets()
         self.top_slot.add_widget(self.choose_bar)
         self.bottom_slot.clear_widgets()
@@ -1088,8 +1191,8 @@ class GrabbitApp(App):
         self.refresh()
 
     def choose_all(self):
-        """Every download on show - or, when they all are already, none."""
-        shown = set(self._rows)
+        """Every download the filters show - or, when they all are already, none."""
+        shown = set(self._matching)
         if shown and not shown <= self.chosen:
             self.chosen = shown
             self.refresh()
@@ -1129,7 +1232,7 @@ class GrabbitApp(App):
         """The count, and what the buttons would do to what is picked."""
         tasks = [task for task in map(self.engine.store.get, self.chosen) if task is not None]
         self.chosen_label.text = f'{len(tasks)} selected'
-        everything = bool(self._rows) and set(self._rows) <= self.chosen
+        everything = bool(self._matching) and self.chosen.issuperset(self._matching)
         self.choose_all_button.text = 'Deselect' if everything else 'Select all'
         self.share_chosen_button.color = (theme.ON_SECONDARY_CONTAINER
                                           if any(finished(t) for t in tasks)
@@ -1141,10 +1244,30 @@ class GrabbitApp(App):
         return any(isinstance(child, motion.Entrance) and child._leaving
                    for child in Window.children)
 
+    @staticmethod
+    def _entering() -> bool:
+        return any(isinstance(child, motion.Entrance) and child._glide is not None
+                   for child in Window.children)
+
     def _after_closing(self, *_):
+        self._rest_blossom()
         if self._refresh_owed and not self._closing():
             self._refresh_owed = False
             self.refresh()
+
+    def _make_row(self) -> TaskRow:
+        return TaskRow(on_select=self.select_task, on_details=self.open_details,
+                       on_toggle=self.toggle_task, on_remove=self.confirm_remove,
+                       on_open=self.open_task, on_share=lambda i: self.share_tasks([i]),
+                       on_hold=self.start_choosing, on_choose=self.toggle_chosen)
+
+    def _show_row(self, row, task_id: str) -> bool:
+        task = self.engine.store.get(task_id)
+        if task is None:
+            return False
+        row.show(task, selected=(task_id == self.selected_id),
+                 choosing=(task_id in self.chosen) if self.choosing else None)
+        return True
 
     def refresh(self):
         # A new row is the most a refresh ever builds, and a download just asked
@@ -1153,56 +1276,59 @@ class GrabbitApp(App):
             self._refresh_owed = True
             return
         # And behind one coming in, nothing is worth a frame of it: the next
-        # second's refresh, a moment away, draws whatever this one would have.
-        if any(isinstance(child, motion.Entrance) and child._glide is not None
-               for child in Window.children):
+        # second's tick, a moment away, draws whatever this one would have.
+        if self._entering():
+            self._refreshed = 0.0
             return
-        tasks = [t for t in self.engine.store
-                 if matches(t, self.status_filter, self.kind_filter)]
-        seen = {task.id for task in tasks}
+        self._refreshed = time.monotonic()
+        self._refresh_trigger.cancel()          # this is what it was going to do
+
+        # One pass over the list for what shows and for every filter's count.
+        store = self.engine.store
+        status, kind = self.status_filter, self.kind_filter
+        counts = dict.fromkeys((key for key, _ in STATUS_FILTERS), 0)
+        ids, shown, active = set(), [], 0
+        for task in store:
+            ids.add(task.id)
+            if task.state in RUNNING_STATES:
+                active += 1
+            if not matches(task, 'all', kind):
+                continue
+            counts['all'] += 1
+            under = STATUS_OF.get(task.state)
+            if under is not None:
+                counts[under] += 1
+            if status == 'all' or status == under:
+                shown.append(task)
+        # Newest first, as on the desktop, so a download just asked for is
+        # in view.
+        shown.sort(key=lambda task: task.added_at)
+        self._matching = [task.id for task in reversed(shown)]
         if self.choosing:
             # Only what is on show stays picked: a button never acts on a
             # download a filter, or its removal, has taken out of sight.
-            self.chosen &= seen
+            self.chosen &= set(self._matching)
             if not self.chosen:
                 self.stop_choosing()
                 return
-        for task in tasks:
-            row = self._rows.get(task.id)
-            if row is None:
-                row = TaskRow(on_select=self.select_task, on_details=self.open_details,
-                              on_toggle=self.toggle_task, on_remove=self.confirm_remove,
-                              on_open=self.open_task, on_share=lambda i: self.share_tasks([i]),
-                              on_hold=self.start_choosing, on_choose=self.toggle_chosen)
-                self._rows[task.id] = row
-                motion.fade_in(row, motion.CHANGE)
-            row.show(task, selected=(task.id == self.selected_id),
-                     choosing=(task.id in self.chosen) if self.choosing else None)
-        for task_id in list(self._rows):
-            if task_id not in seen:
-                self.list.remove_widget(self._rows.pop(task_id))
-        # Newest first, as on the desktop, so a download just asked for is
-        # in view. Kivy lays a column out from its last child down.
-        order = [self._rows[task.id] for task in sorted(tasks, key=lambda t: t.added_at)]
-        if self.list.children != order:
-            self.list.clear_widgets()
-            for row in reversed(order):
-                self.list.add_widget(row)
+        new = ids - self._known if self._known is not None else ()
+        self._known = ids
+        self.list.set_order(self._matching, new)
+        self._show_notice(len(ids))
+        self._show_trouble()
         if self.choosing:
             self._show_choosing()
 
         # The desktop puts a count beside each filter; so does this.
         for key, label in STATUS_FILTERS:
-            count = sum(1 for t in self.engine.store if matches(t, key, self.kind_filter))
-            self._status_chips[key].text = f'{label}  {count}' if count else label
+            self._status_chips[key].text = f'{label}  {counts[key]}' if counts[key] else label
 
         stats = self.engine.stats
         down = human_speed(stats.get('download_speed')) or '0 B/s'
         up = human_speed(stats.get('upload_speed')) or '0 B/s'
         self.speed_label.text = f'↓ {down}   ↑ {up}'
-        total = len(list(self.engine.store))
-        active = sum(1 for t in self.engine.store if t.state in RUNNING_STATES)
-        shown = '' if len(tasks) == total else f'{len(tasks)} shown  ·  '
+        total = len(ids)
+        shown_count = '' if len(shown) == total else f'{len(shown)} shown  ·  '
         if self.engine.running:
             engine = f'aria2 {self.engine.version}' if self.engine.version else 'engine running'
             if self.engine.held:
@@ -1211,12 +1337,43 @@ class GrabbitApp(App):
             engine = 'engine stopped' if self.engine.connected else 'engine starting'
         # The version comes first: touching this line checks for a newer one.
         self.footer.text = (f'Grabbit {APP_VERSION}  ·  {engine}  ·  '
-                            f'{shown}{total} download(s), {active} active')
+                            f'{shown_count}{total} download(s), {active} active')
 
-        self.graph.push(stats.get('download_speed') or 0, stats.get('upload_speed') or 0)
-        self.graph.push_tasks(self.engine.store)
-        if self.graph_shown:
-            self.graph.refresh()
+    def _show_notice(self, total: int):
+        """Say why there is nothing in the list, where it would be."""
+        if self._matching:
+            instead = self.scroll
+        else:
+            if self.notice is None:
+                self.notice = ListNotice()
+            instead = self.notice
+            if total:
+                self.notice.say('No downloads match this filter', button='Clear filter',
+                                action=self._clear_filter)
+            elif not self.engine.connected and not self.engine.failing:
+                self.notice.say('Starting the downloader…')
+            else:
+                self.notice.say('No downloads', 'Paste a link above, or share one to Grabbit '
+                                'from another app.')
+        if instead.parent is None:
+            other = self.notice if instead is self.scroll else self.scroll
+            if other is not None and other.parent is not None:
+                self.list_slot.remove_widget(other)
+            self.list_slot.add_widget(instead)
+
+    def _show_trouble(self):
+        """The list is not being kept up to date: why, above it, and Retry."""
+        text = self.engine.failing
+        if not text:
+            if self.trouble is not None and self.trouble.parent is not None:
+                self.list_slot.remove_widget(self.trouble)
+            return
+        if self.trouble is None:
+            self.trouble = TroubleBanner(on_retry=lambda: self.engine.launch())
+        self.trouble.label.text = text
+        if self.trouble.parent is None:
+            # The last child of a column is the one at its top.
+            self.list_slot.add_widget(self.trouble, index=len(self.list_slot.children))
 
     def on_stop(self):
         # The window is going; the downloads are not (host.py).

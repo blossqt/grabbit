@@ -9,17 +9,21 @@ photos and videos, or a playlist, shows them all in a grid, to untick the ones
 not wanted.
 """
 
+import http.client
 import logging
-import queue
 import threading
+import time
+import urllib.error
 import urllib.request
+from collections import deque
 from io import BytesIO
 
 from kivy.animation import Animation
 from kivy.clock import Clock
-from kivy.core.image import Image as CoreImage
+from kivy.core.image import Image as CoreImage, ImageData
 from kivy.core.window import Window
 from kivy.graphics import Color, Ellipse, InstructionGroup, Line, RoundedRectangle, Triangle
+from kivy.graphics.texture import Texture
 from kivy.metrics import dp
 from kivy.properties import NumericProperty
 from kivy.uix.behaviors import ButtonBehavior
@@ -29,7 +33,6 @@ from kivy.uix.gridlayout import GridLayout
 from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
-from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
 
 from grabbit import analyze as analyze_mod
@@ -39,9 +42,26 @@ from grabbit.util import human_duration, human_size, site_name
 
 from . import theme
 from .motion import CHANGE, Entrance, blend, fade_in, ripple
+from .scrolling import TouchScroll
 from .widgets import Card, ChipWrap, FlatButton, IconButton, SegmentedRow, top_bar
 
 log = logging.getLogger(__name__)
+
+# Kivy's JPEG and PNG reader, used on its own so that a picture can be decoded
+# off the interface thread: only the texture has to be made on it.
+try:
+    from kivy.core.image import _img_sdl2
+except ImportError:
+    _img_sdl2 = None
+
+READING = 'Reading link…'
+SLOW_AFTER = 10                 # seconds before the page says it is still reading
+TIMEOUT = 10                    # to connect, or to wait for more of a picture
+DEADLINE = 30                   # for the whole picture, however slowly it comes
+RETRY_AFTER = 0.5
+MOST_BYTES = 8 << 20
+LARGEST = 2048                  # a side; some phones draw nothing larger as one texture
+GRID_GAP = dp(6)
 
 TYPES = [('video', 'Video'), ('audio', 'Audio'), ('gif', 'GIF'), ('image', 'Image')]
 CONTAINERS = [('mp4', 'MP4'), ('mkv', 'MKV'), ('any', 'Original')]
@@ -126,12 +146,64 @@ def picture_url(analysis) -> tuple:
     return (item.preview or item.thumbnail or probe.thumbnail), (item.headers or {})
 
 
-def fetch_picture(url: str, headers: dict) -> bytes:
-    """A picture's bytes, with the certificate bundle Android does not supply."""
+def preview_urls(analysis) -> tuple:
+    """(urls to try in turn, headers) for the picture that stands for a link."""
+    url, headers = picture_url(analysis)
+    if not url:
+        return [], {}
+    probe = analysis.probe
+    item = probe.items[0]
+    urls = [url, item.preview, item.thumbnail, probe.thumbnail]
+    return list(dict.fromkeys(u for u in urls if u)), headers
+
+
+class Stopped(Exception):
+    """The page closed while its picture was still coming."""
+
+
+class TooSlow(Exception):
+    """The picture did not arrive in DEADLINE seconds."""
+
+
+def fetch_picture(url: str, headers: dict, cancelled=lambda: False) -> bytes:
+    """A picture's bytes, asked for a second time if the connection let it down."""
+    for again in (False, True):
+        try:
+            return _fetch(url, headers, cancelled)
+        except Exception as exc:
+            if again or cancelled() or not _passing(exc):
+                raise
+            time.sleep(RETRY_AFTER)
+
+
+def _passing(exc) -> bool:
+    """Whether asking again may well work."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (408, 429, 500, 502, 503, 504)
+    return isinstance(exc, (OSError, http.client.HTTPException))
+
+
+def _fetch(url: str, headers: dict, cancelled) -> bytes:
+    """One attempt, with the certificate bundle Android does not supply."""
     from grabbit import updates
     request = urllib.request.Request(url, headers={'User-Agent': _AGENT, **(headers or {})})
-    with urllib.request.urlopen(request, timeout=20, context=updates.ssl_context()) as response:
-        return response.read(8 << 20)
+    until = time.monotonic() + DEADLINE
+    data = bytearray()
+    with urllib.request.urlopen(request, timeout=TIMEOUT,
+                                context=updates.ssl_context()) as response:
+        while len(data) < MOST_BYTES:
+            if cancelled():
+                raise Stopped()
+            if time.monotonic() > until:
+                raise TooSlow()
+            piece = response.read1(1 << 16)     # what has come, not a full block
+            if not piece:
+                # read1 ends quietly when the line drops part way.
+                if response.length:
+                    raise http.client.IncompleteRead(bytes(data), response.length)
+                break
+            data += piece
+    return bytes(data)
 
 
 PNG = b'\x89PNG\r\n\x1a\n'
@@ -153,6 +225,41 @@ def drawable(data: bytes) -> bytes:
     return data if data.startswith((PNG, JPEG)) else _to_jpeg(data)
 
 
+def decode(data: bytes):
+    """A picture's pixels, ready for upload(). Safe off the interface thread;
+    where Kivy has no such reader, the bytes are passed on as they are."""
+    if _img_sdl2 is None:
+        return data
+    pixels = _img_sdl2.load_from_memory(data)
+    if not pixels:
+        raise ValueError('not a picture that can be shown')
+    return pixels
+
+
+def upload(decoded):
+    """The texture for what decode() gave: the interface thread's share."""
+    if isinstance(decoded, bytes):
+        return texture_from(decoded)
+    width, height, fmt, pixels, rowlength = decoded
+    texture = Texture.create_from_data(ImageData(width, height, fmt, pixels,
+                                                 rowlength=rowlength))
+    texture.flip_vertical()
+    return texture
+
+
+def load_picture(url: str, headers: dict, side: int = 0, cancelled=lambda: False):
+    """A picture fetched and decoded, on a worker thread. `side` cuts it down to
+    a tile; without one it is only shrunk if too large to draw."""
+    data = fetch_picture(url, headers, cancelled)
+    if cancelled():
+        raise Stopped()
+    data = square(data, side) if side else drawable(data)
+    decoded = decode(data)
+    if not side and not isinstance(decoded, bytes) and max(decoded[:2]) > LARGEST:
+        decoded = decode(small(data, LARGEST // 2))
+    return decoded
+
+
 def small(data: bytes, side: int) -> bytes:
     """A picture no bigger than a tile needs: its shorter side at most `side`
     pixels. Some sites only offer the full photo, and a grid of those, drawn
@@ -160,7 +267,13 @@ def small(data: bytes, side: int) -> bytes:
     return _to_jpeg(data, side)
 
 
-def _to_jpeg(data: bytes, side: int = 0) -> bytes:
+def square(data: bytes, side: int) -> bytes:
+    """The middle square of a picture, at most `side` pixels across: all a tile
+    shows of it, so all that is kept in memory for one."""
+    return _to_jpeg(data, side, crop=True)
+
+
+def _to_jpeg(data: bytes, side: int = 0, crop: bool = False) -> bytes:
     import subprocess
     from grabbit.paths import find_tool
     from grabbit.util import CREATE_NO_WINDOW
@@ -169,6 +282,9 @@ def _to_jpeg(data: bytes, side: int = 0) -> bytes:
         return data
     shrink = ['-vf', f"scale=w='if(lt(iw,ih),min({side},iw),-2)':h='if(lt(iw,ih),-2,min({side},ih))'"
               ] if side else []
+    if crop:
+        shrink = ['-vf', f"crop=w='min(iw,ih)':h='min(iw,ih)':exact=1,"
+                         f"scale=w='min({side},iw)':h='min({side},iw)'"]
     result = subprocess.run([ffmpeg, '-v', 'error', '-i', 'pipe:0', '-frames:v', '1', *shrink,
                              '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '3', 'pipe:1'],
                             input=data, capture_output=True, timeout=30,
@@ -187,6 +303,10 @@ class Tile(ButtonBehavior, FloatLayout):
         self.item = item
         self.chosen = True
         self._on_toggle = on_toggle
+        self.urls = tile_urls(item)
+        self.missing = None             # the words shown where a picture failed
+        self._retry = None
+        self._pressed_retry = False
         radius = [dp(8)]
         with self.canvas.before:
             Color(*theme.SURFACE_CONTAINER_HIGHEST)
@@ -230,20 +350,46 @@ class Tile(ButtonBehavior, FloatLayout):
             self.badge.pos = (self.x + dp(6), self.y + dp(6))
         self._show_choice()
 
-    def show_picture(self, data: bytes):
+    def show_texture(self, texture):
         """The picture, cropped to the middle square of it."""
-        try:
-            texture = texture_from(data)
-        except Exception as exc:
-            log.info('a tile could not be shown: %s', exc)
-            return
+        self._clear_missing()
         width, height = texture.size
         side = min(width, height)
         self._picture.texture = texture.get_region((width - side) / 2, (height - side) / 2,
                                                    side, side)
         blend(self._picture_color, (1, 1, 1, 1), widget=self)
 
+    def show_missing(self, retry=None):
+        """No picture, said quietly in its place; retry(tile) asks again."""
+        self._clear_missing()
+        self._retry = retry
+        text = 'No preview'
+        if retry is not None:
+            text += f'\n\n[color={theme.hex_of(theme.PRIMARY)}]Retry[/color]'
+        self.missing = Label(text=text, markup=True, color=theme.ON_SURFACE_VARIANT,
+                             font_size=dp(12), halign='center', valign='middle',
+                             size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        self.missing.bind(size=lambda widget, value: setattr(widget, 'text_size', value))
+        self.add_widget(self.missing)
+
+    def _clear_missing(self):
+        if self.missing is not None:
+            self.remove_widget(self.missing)
+            self.missing = self._retry = None
+
+    def on_press(self):
+        # The middle of a failed tile is its Retry; the rest still ticks it.
+        touch = self.last_touch
+        self._pressed_retry = (self._retry is not None and touch is not None
+                               and abs(touch.x - self.center_x) <= dp(32)
+                               and abs(touch.y - self.center_y) <= dp(28))
+
     def on_release(self):
+        if self._pressed_retry and self._retry is not None:
+            retry = self._retry
+            self._clear_missing()
+            retry(self)
+            return
         self.set_chosen(not self.chosen)
         self._on_toggle()
 
@@ -276,44 +422,108 @@ class Tile(ButtonBehavior, FloatLayout):
                                 width=dp(1.1)))
 
 
+def tile_urls(item) -> list:
+    """Where a tile's picture may be had, the smallest first."""
+    urls = [item.thumbnail, item.preview, item.direct_url if item.kind == 'image' else '']
+    return list(dict.fromkeys(url for url in urls if url))
+
+
 class TileLoader:
-    """Fetches the tiles' pictures, a few at a time and in order, off the
-    interface thread; each is shrunk to the tile before it is drawn."""
+    """Fetches the pictures of the tiles in view, a few at a time and in order,
+    off the interface thread; each is shrunk to the tile and decoded there, and
+    one is put on screen a frame."""
 
     WORKERS = 3
 
     def __init__(self, side: int):
         self.side = side
         self.closed = False
-        self._waiting = queue.Queue()
+        self._wake = threading.Condition()
+        self._wanted = []               # replaced as the grid moves
+        self._taken = set()             # being fetched, or fetched
+        self._ready = deque()
+        self._deliver_later = Clock.create_trigger(self._deliver)
         for number in range(self.WORKERS):
             threading.Thread(target=self._work, name=f'grabbit-tiles-{number}',
                              daemon=True).start()
 
-    def want(self, tile):
-        item = tile.item
-        url = item.thumbnail or item.preview or (item.direct_url if item.kind == 'image' else '')
-        if url:
-            self._waiting.put((tile, url, item.headers or {}))
+    def want(self, tiles):
+        """These, in this order. What was asked for before and has not been
+        started is dropped: it has gone out of view."""
+        with self._wake:
+            self._wanted = [t for t in tiles if t.urls and t not in self._taken]
+            self._wake.notify_all()
+
+    def again(self, tile):
+        with self._wake:
+            self._taken.discard(tile)
+            self._wanted.insert(0, tile)
+            self._wake.notify()
+
+    def _next(self):
+        with self._wake:
+            while not self.closed:
+                while self._wanted:
+                    tile = self._wanted.pop(0)
+                    if tile not in self._taken:
+                        self._taken.add(tile)
+                        return tile
+                self._wake.wait()
+        return None
 
     def _work(self):
         while True:
-            job = self._waiting.get()
-            if job is None or self.closed:
+            tile = self._next()
+            if tile is None:
                 return
-            tile, url, headers = job
-            try:
-                data = small(fetch_picture(url, headers), self.side)
-            except Exception as exc:
-                log.info('no picture for a tile, %s: %s', url[:80], exc)
-                continue
+            decoded = None
+            for url in tile.urls:
+                if self.closed:
+                    return
+                try:
+                    decoded = load_picture(url, tile.item.headers or {}, self.side,
+                                           lambda: self.closed)
+                    break
+                except Exception as exc:
+                    log.info('no picture for a tile, %s: %r', url[:80], exc)
             if not self.closed:
-                Clock.schedule_once(lambda _, t=tile, d=data: t.show_picture(d))
+                self._ready.append((tile, decoded))
+                self._deliver_later()
+
+    def _deliver(self, *_):
+        if self.closed or not self._ready:
+            return
+        tile, decoded = self._ready.popleft()
+        if self._ready:
+            self._deliver_later()           # the next frame's
+        try:
+            if decoded is not None:
+                tile.show_texture(upload(decoded))
+                return
+        except Exception as exc:
+            log.info('a tile could not be shown: %s', exc)
+        tile.show_missing(self.again)
 
     def close(self):
-        self.closed = True
-        for _ in range(self.WORKERS):
-            self._waiting.put(None)
+        with self._wake:
+            self.closed = True
+            self._wanted = []
+            self._wake.notify_all()
+        self._ready.clear()
+        self._deliver_later.cancel()
+
+
+class PictureBox(ButtonBehavior, FloatLayout):
+    """The page's one picture; a button only while there is something to retry."""
+
+    def __init__(self, can_retry, **kwargs):
+        self._can_retry = can_retry
+        super().__init__(**kwargs)
+
+    def on_touch_down(self, touch):
+        if not self._can_retry():
+            return False
+        return super().on_touch_down(touch)
 
 
 class Scrubber(Widget):
@@ -426,7 +636,7 @@ class ChoosePage(Entrance, ModalView):
     one for links that offer no choice.
     """
 
-    def __init__(self, url, settings, on_choose, insets=(0, 0), **kwargs):
+    def __init__(self, url, settings, on_choose, insets=(0, 0), on_retry=None, **kwargs):
         super().__init__(size_hint=(1, 1), background='', background_color=theme.SURFACE,
                          overlay_color=(0, 0, 0, 0), auto_dismiss=True, **kwargs)
         self.url = url
@@ -434,6 +644,15 @@ class ChoosePage(Entrance, ModalView):
         self.analysis = None
         self._early = None              # an answer that came before the page had landed
         self._on_choose = on_choose
+        self._on_retry = on_retry       # on_retry(page) reads the link again
+        self._closed = False
+        self._done = False              # Download has been taken up
+        self._slow = None
+        self._preview = ''              # '', 'loading' or 'failed'
+        self._preview_urls = []
+        self._preview_headers = {}
+        self._frame_error = False
+        self._glyph = ''
         self._reader = None
         self._frame_texture = None
         self._picture_texture = None
@@ -459,7 +678,8 @@ class ChoosePage(Entrance, ModalView):
         # The picture: the link's thumbnail, or the frame being chosen.
         self.picture_card = Card(radius=theme.LARGE, fill=theme.SURFACE_CONTAINER,
                                  size_hint_y=None)
-        self.picture_box = FloatLayout()
+        self.picture_box = PictureBox(self._can_retry_picture)
+        self.picture_box.bind(on_release=lambda *_: self.retry_picture())
         self.picture = Image(fit_mode='contain', opacity=0,
                              size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         self.picture_note = Label(text='', color=theme.ON_SURFACE_VARIANT,
@@ -478,8 +698,9 @@ class ChoosePage(Entrance, ModalView):
                            max_lines=2, shorten=True, shorten_from='right')
         self.title.bind(width=lambda widget, width: setattr(widget, 'text_size', (width, None)),
                         texture_size=lambda widget, size: setattr(widget, 'height', size[1]))
-        self.about = Label(text='Reading the link…', color=theme.ON_SURFACE_VARIANT,
-                           font_size=theme.BODY_MEDIUM,
+        # Kept to a few lines: a long error must not push the buttons off the page.
+        self.about = Label(text=READING, color=theme.ON_SURFACE_VARIANT,
+                           font_size=theme.BODY_MEDIUM, max_lines=6,
                            size_hint_y=None, halign='left', valign='top')
         self.about.bind(width=lambda widget, width: setattr(widget, 'text_size', (width, None)),
                         texture_size=lambda widget, size: setattr(widget, 'height', size[1]))
@@ -500,6 +721,9 @@ class ChoosePage(Entrance, ModalView):
         self.go.bind(on_release=lambda *_: self.confirm())
         buttons.add_widget(cancel)
         buttons.add_widget(self.go)
+        self.buttons = buttons
+        self.retry_button = FlatButton(text='Retry', style='tonal')     # only after a failure
+        self.retry_button.bind(on_release=lambda *_: self.retry())
         self.column.add_widget(buttons)
         self._enable(False)
 
@@ -514,6 +738,9 @@ class ChoosePage(Entrance, ModalView):
     # --------------------------------------------------------------- fill
     def show(self, analysis):
         """The link has been read: say what it is, and offer its choices."""
+        if self._closed or self.analysis is not None:
+            return
+        self._stop_waiting()
         if self._anim_alpha < 1:
             self._early = analysis      # filled in once it has stopped moving (on_open)
             return
@@ -523,17 +750,15 @@ class ChoosePage(Entrance, ModalView):
         self.about.text = about
         failed = analysis.kind == analyze_mod.KIND_ERROR
         self.about.color = theme.ERROR if failed else theme.ON_SURFACE_VARIANT
-        self.picture_note.text = ''
         pieces = post_items(analysis)
-        url, headers = picture_url(analysis)
+        self._preview_urls, self._preview_headers = preview_urls(analysis)
+        self._glyph = self._glyph_for(analysis.kind)
         if len(pieces) > 1:
             self._show_grid(pieces)             # the pictures are in the grid
-        elif url:
-            self.picture_note.text = ''
-            threading.Thread(target=self._load_picture, args=(url, headers),
-                             name='grabbit-thumbnail', daemon=True).start()
+        elif self._preview_urls:
+            self._start_picture()
         else:
-            self.picture_note.text = self._glyph_for(analysis.kind)
+            self._sync_note()
 
         self.items = media_items(analysis)
         self.choices.clear_widgets()
@@ -564,6 +789,8 @@ class ChoosePage(Entrance, ModalView):
             self._show_kind(self.kind)
         elif failed and analysis.url.lower().startswith(('http://', 'https://')):
             self.go.text = 'Save as a file'
+        if failed and self._on_retry is not None and self.retry_button.parent is None:
+            self.buttons.add_widget(self.retry_button, index=1)    # before Download
         if self.tiles:
             self.choices.add_widget(self.tick_row)
         self._enable(not failed or analysis.url.lower().startswith(('http://', 'https://')))
@@ -573,6 +800,39 @@ class ChoosePage(Entrance, ModalView):
         fade_in(self.title, CHANGE)
         fade_in(self.about, CHANGE)
         fade_in(self.choices, CHANGE)
+
+    # ------------------------------------------------------------ reading
+    def on_pre_open(self):
+        self._closed = False
+        self._wait()
+
+    def _wait(self):
+        self._stop_waiting()
+        self._slow = Clock.schedule_once(self._still_reading, SLOW_AFTER)
+
+    def _stop_waiting(self):
+        if self._slow is not None:
+            self._slow.cancel()
+            self._slow = None
+
+    def _still_reading(self, *_):
+        self._slow = None
+        if self.analysis is None and not self._closed:
+            self.about.text = 'Still reading the link…'
+
+    def retry(self):
+        """Back to reading, after a link that could not be read."""
+        failed = self.analysis is not None and self.analysis.kind == analyze_mod.KIND_ERROR
+        if not failed or self._closed or self._on_retry is None:
+            return
+        self.analysis = None
+        self.buttons.remove_widget(self.retry_button)
+        self.title.text = self.url
+        self.about.text, self.about.color = READING, theme.ON_SURFACE_VARIANT
+        self.go.text = 'Download'
+        self._enable(False)
+        self._wait()
+        self._on_retry(self)
 
     def on_open(self):
         early, self._early = self._early, None
@@ -584,14 +844,15 @@ class ChoosePage(Entrance, ModalView):
         """Every photo and video of a post in place of its one picture, three
         across and scrolling, each ticked to begin with."""
         self.column.remove_widget(self.picture_card)
-        grid = GridLayout(cols=3, spacing=dp(6), size_hint_y=None)
+        grid = GridLayout(cols=3, spacing=GRID_GAP, size_hint_y=None)
         grid.bind(minimum_height=grid.setter('height'))
         self.tiles = [Tile(place, item, on_toggle=self._count_ticked) for place, item in pieces]
         for tile in self.tiles:
             grid.add_widget(tile)
-        self.grid_scroller = ScrollView(do_scroll_x=False, bar_width=dp(3),
-                                        bar_color=theme.ON_SURFACE_VARIANT,
-                                        bar_inactive_color=theme.OUTLINE_VARIANT)
+        self.grid_scroller = TouchScroll(do_scroll_x=False, bar_width=dp(3),
+                                         bar_color=theme.ON_SURFACE_VARIANT,
+                                         bar_inactive_color=theme.OUTLINE_VARIANT)
+        self.grid = grid
         self.grid_scroller.add_widget(grid)
         place = self.column.children.index(self.filler)
         self.column.remove_widget(self.filler)
@@ -609,9 +870,36 @@ class ChoosePage(Entrance, ModalView):
         self.tick_row.add_widget(self.ticked_label)
         self.tick_row.add_widget(self.tick_all_button)
 
-        self._tile_loader = TileLoader(side=int(max(Window.width / 2, dp(120))))
+        if _img_sdl2 is not None:
+            _img_sdl2.init()                    # here, before the workers decode
+        # The width a tile will have: the page's, less its sides and the gaps.
+        inside = Window.width - self.column.padding[0] - self.column.padding[2]
+        self._tile_loader = TileLoader(side=max(1, int((inside - 2 * GRID_GAP) / 3)))
         for tile in self.tiles:
-            self._tile_loader.want(tile)
+            if not tile.urls:
+                tile.show_missing()
+        # Asked for once the grid has been laid out, and again as it moves.
+        self._look = Clock.create_trigger(self._load_in_view)
+        grid.bind(size=self._look)
+        self.grid_scroller.bind(size=self._look, scroll_y=self._look)
+        self._look()
+
+    def _load_in_view(self, *_):
+        """Ask for the pictures on screen, then those just below and above."""
+        if self._tile_loader is None:
+            return
+        view = self.grid_scroller.height
+        row = (self.grid.width - 2 * GRID_GAP) / 3 + GRID_GAP
+        if view <= 0 or row <= GRID_GAP:
+            return
+        down = max(0.0, self.grid.height - view) * (1 - min(1.0, max(0.0, self.grid_scroller.scroll_y)))
+
+        def index(offset):
+            return 3 * int(max(0.0, offset) // row)
+        first, last = index(down), index(down + view) + 3
+        near = view / 2
+        self._tile_loader.want(self.tiles[first:last] + self.tiles[last:index(down + view + near) + 3]
+                               + self.tiles[index(down - near):first])
 
     def tick_all(self):
         everything = all(tile.chosen for tile in self.tiles)
@@ -680,6 +968,7 @@ class ChoosePage(Entrance, ModalView):
             self._build_scrubber()
         if kind != 'image':
             self._show_picture()
+            self._sync_note()
 
     def _set(self, name):
         return lambda value: setattr(self, name, value)
@@ -737,8 +1026,9 @@ class ChoosePage(Entrance, ModalView):
         self._want_frame(self.scrubber.value)
 
     def _want_frame(self, seconds: float):
-        if self.kind != 'image' or self.analysis is None:
+        if self.kind != 'image' or self.analysis is None or self._closed:
             return
+        self._frame_error = False
         if self._reader is None:
             item = self.items[0]
             self.picture_note.text = 'Finding the video…'
@@ -748,18 +1038,22 @@ class ChoosePage(Entrance, ModalView):
                 on_error=lambda message: Clock.schedule_once(lambda _: self._frame_failed(message)),
                 on_stream=lambda stream: Clock.schedule_once(lambda _: self._got_stream(stream)),
                 width=int(max(Window.width, 640)))
-        elif self._reader.stream is not None:
-            self.picture_note.text = ''
+        else:
+            self.picture_note.text = '' if self._reader.stream is not None else 'Finding the video…'
         self._reader.want(seconds)
         self.picture.color = (1, 1, 1, 0.55)       # dimmed until the new frame arrives
 
     def _got_stream(self, stream):
+        if self._closed:
+            return
         self.fps = stream.fps
         if stream.duration and not self.scrubber.duration:
             self.scrubber.duration = stream.duration
             self._show_clock()
 
     def _got_frame(self, at, data):
+        if self._closed:
+            return
         try:
             self._frame_texture = texture_from(data)
         except Exception as exc:
@@ -770,27 +1064,68 @@ class ChoosePage(Entrance, ModalView):
             self._show_picture(self._frame_texture)
 
     def _frame_failed(self, message):
-        if self.kind == 'image':
+        if self.kind == 'image' and not self._closed:
+            self._frame_error = True
             self.picture.color = (1, 1, 1, 1)
-            self.picture_note.text = message
+            self.picture_note.text = f'{message}\nTap to retry'
 
     # ------------------------------------------------------------ picture
-    def _load_picture(self, url, headers):
-        try:
-            data = drawable(fetch_picture(url, headers))
-        except Exception as exc:
-            log.info('no thumbnail for %s: %s', url, exc)
-            return
-        Clock.schedule_once(lambda _: self._got_picture(data))
+    def _start_picture(self):
+        if _img_sdl2 is not None:
+            _img_sdl2.init()
+        self._preview = 'loading'
+        self._sync_note()
+        threading.Thread(target=self._load_picture,
+                         args=(self._preview_urls, self._preview_headers),
+                         name='grabbit-thumbnail', daemon=True).start()
 
-    def _got_picture(self, data):
-        try:
-            self._picture_texture = texture_from(data)
-        except Exception:
-            log.exception('the thumbnail could not be shown')
+    def _load_picture(self, urls, headers):
+        decoded = None
+        for url in urls:
+            if self._closed:
+                return
+            try:
+                decoded = load_picture(url, headers, cancelled=lambda: self._closed)
+                break
+            except Exception as exc:
+                log.info('no thumbnail from %s: %r', url[:80], exc)
+        if not self._closed:
+            Clock.schedule_once(lambda _: self._got_picture(decoded))
+
+    def _got_picture(self, decoded):
+        if self._closed:
             return
+        self._preview = 'failed'
+        if decoded is not None:
+            try:
+                self._picture_texture = upload(decoded)
+                self._preview = ''
+            except Exception:
+                log.exception('the thumbnail could not be shown')
         if self.kind != 'image':
             self._show_picture()
+            self._sync_note()
+
+    def _sync_note(self):
+        """What stands where the link's picture should, when not choosing a frame."""
+        if self.kind == 'image':
+            return
+        if not self._preview_urls:
+            self.picture_note.text = self._glyph
+        else:
+            self.picture_note.text = {'loading': 'Loading preview',
+                                      'failed': 'Preview unavailable\nTap to retry'}.get(self._preview, '')
+
+    def _can_retry_picture(self) -> bool:
+        return self._frame_error if self.kind == 'image' else self._preview == 'failed'
+
+    def retry_picture(self):
+        if self._closed or not self._can_retry_picture():
+            return
+        if self.kind == 'image':
+            self._want_frame(self.scrubber.value)
+        else:
+            self._start_picture()
 
     def _show_picture(self, texture=None):
         texture = texture or self._picture_texture
@@ -828,8 +1163,10 @@ class ChoosePage(Entrance, ModalView):
         return {'quality': self.quality, 'container': self.container}
 
     def confirm(self):
-        if self.analysis is None or self.go.disabled:
+        # A double tap can bring both releases before the page has begun to leave.
+        if self._done or self._closed or self.analysis is None or self.go.disabled:
             return
+        self._done = True
         chosen = self.choice()
         # Remembered for next time, except a moment in one particular video.
         if chosen.get('quality') and chosen['quality'] != 'frame':
@@ -842,6 +1179,9 @@ class ChoosePage(Entrance, ModalView):
         self._on_choose(self.analysis, chosen)
 
     def on_dismiss(self):
+        self._closed = True
+        self._early = None
+        self._stop_waiting()
         if self._reader is not None:
             self._reader.close()
             self._reader = None

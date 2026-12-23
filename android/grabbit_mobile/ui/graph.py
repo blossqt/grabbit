@@ -5,6 +5,8 @@ instead of Qt. It shows one download when one is selected and everything at
 once otherwise, which is what makes it worth the room it takes up.
 """
 
+import time
+
 from kivy.graphics import Color, Line, Mesh
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
@@ -19,6 +21,16 @@ from . import theme
 from .widgets import Card
 
 GLOBAL = ''
+# Ticks come a second apart, and a busy moment makes one a little late: only a
+# longer silence than this is time the app was away.
+AWAY = 2.5
+
+
+def _seconds() -> float:
+    """A clock that runs on while the phone sleeps, which monotonic() does not
+    on Android."""
+    boot = getattr(time, 'CLOCK_BOOTTIME', None)
+    return time.clock_gettime(boot) if boot is not None else time.monotonic()
 
 
 class Plot(Widget):
@@ -86,15 +98,59 @@ class Plot(Widget):
             Line(points=points, width=dp(1.1))
 
 
+class Histories:
+    """The last two minutes of speeds, for everything at once and for each
+    download that has moved any bytes. Kept apart from the graph, which is not
+    built until it is first shown, and then has them to draw."""
+
+    def __init__(self, samples: int = 120):
+        self._samples = samples
+        self._history = {GLOBAL: SpeedHistory(samples)}
+        self._pushed = None             # when push() was last called
+
+    def push(self, down: int, up: int = 0):
+        """The newest sample of everything at once; called first each second."""
+        self._pass_time()
+        self._history[GLOBAL].push(down, up)
+
+    def _pass_time(self):
+        """Nothing is sampled while the app is off screen. The seconds missed go
+        in as zeros, so what was drawn before stays as old as it is."""
+        now, last = _seconds(), self._pushed
+        self._pushed = now
+        if last is None or now - last < AWAY:
+            return
+        for _ in range(min(self._samples, round(now - last) - 1)):
+            for history in self._history.values():
+                history.push(0, 0)
+
+    def push_tasks(self, store):
+        live = {GLOBAL}
+        for task in store:
+            live.add(task.id)
+            history = self._history.get(task.id)
+            if history is None:
+                # One that has not moved yet would be all zeros, as a new one
+                # is: a long history of finished downloads keeps none.
+                if not (task.down_speed or task.up_speed):
+                    continue
+                history = self._history[task.id] = SpeedHistory(self._samples)
+            history.push(task.down_speed, task.up_speed)
+        for key in [k for k in self._history if k not in live]:
+            del self._history[key]
+
+    def of(self, task_id: str) -> SpeedHistory:
+        return self._history.get(task_id) or SpeedHistory(self._samples)
+
+
 class SpeedGraph(Card):
     """Header, axis and plot - the desktop pane, narrower."""
 
-    def __init__(self, store=None, samples: int = 120, **kwargs):
+    def __init__(self, store=None, history=None, **kwargs):
         super().__init__(orientation='vertical', padding=[dp(16), dp(12), dp(16), dp(10)],
                          spacing=dp(2), radius=theme.MEDIUM, fill=theme.SURFACE_CONTAINER, **kwargs)
         self.store = store
-        self._samples = samples
-        self._history = {GLOBAL: SpeedHistory(samples)}
+        self.history = history or Histories()
         self.task_id = ''
 
         header = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
@@ -154,23 +210,9 @@ class SpeedGraph(Card):
         self.task_id = task_id or ''
         self.refresh()
 
-    def push(self, down: int, up: int = 0):
-        self._history[GLOBAL].push(down, up)
-
-    def push_tasks(self, store):
-        live = {GLOBAL}
-        for task in store:
-            live.add(task.id)
-            history = self._history.get(task.id)
-            if history is None:
-                history = self._history[task.id] = SpeedHistory(self._samples)
-            history.push(task.down_speed, task.up_speed)
-        for key in [k for k in self._history if k not in live]:
-            del self._history[key]
-
     def refresh(self):
-        history = self._history.get(self.task_id or GLOBAL) or self._history[GLOBAL]
         task = self.store.get(self.task_id) if (self.store and self.task_id) else None
+        history = self.history.of(task.id if task is not None else GLOBAL)
         if task is None:
             count = len(list(self.store)) if self.store else 0
             self.caption.text = 'All downloads'

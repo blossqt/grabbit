@@ -20,6 +20,8 @@ from kivy.graphics import (Color, Ellipse, InstructionGroup, PopMatrix, PushMatr
 from kivy.metrics import dp
 from kivy.properties import NumericProperty
 
+from . import blossom
+
 
 def _bezier(x1, y1, x2, y2):
     """A CSS-style cubic-bezier easing: progress in time to progress on screen."""
@@ -83,6 +85,8 @@ class _Pace:
         Window.bind(on_flip=self._drew)
 
     def _drew(self, *_):
+        if blossom.frame_was_mine():
+            return              # falling petals are no reason to draw any faster
         self._last = Clock.get_boottime()
         Clock._max_fps = self.busy
         self._resting()
@@ -128,12 +132,16 @@ class Ripple(EventDispatcher):
         self.widget, self.radius, self.circle, self.color = widget, radius, circle, color
         self.origin = (0, 0)
         self._pressed = False
+        self.claimed = False        # press() since a list last asked
         self.group = InstructionGroup()
         widget.canvas.before.add(self.group)
         self.fbind('spread', self._draw)
         self.fbind('glow', self._draw)
 
     def press(self, pos):
+        self.claimed = True
+        if self._pressed:
+            return              # shown already, while the list still held the touch
         Animation.cancel_all(self)
         self.origin = pos
         self._pressed = True
@@ -146,8 +154,11 @@ class Ripple(EventDispatcher):
             return
         self._pressed = False
         Animation.cancel_all(self)
-        (Animation(spread=1.0, d=0.2, t=STANDARD)
-         & Animation(glow=0.0, d=0.4, t='in_quad')).start(self)
+        fade = Animation(glow=0.0, d=0.4, t='in_quad')
+        if self.glow < 1.0:
+            # A tap shorter than the way in: it still shows before it goes.
+            fade = Animation(glow=1.0, d=0.08 * (1.0 - self.glow)) + fade
+        (Animation(spread=1.0, d=0.2, t=STANDARD) & fade).start(self)
 
     def _draw(self, *_):
         group = self.group

@@ -300,3 +300,15 @@ echo "   service.py"
 echo "$LISTING" | grep -c 'gallery-dl/gallery_dl/__main__' > /dev/null \
   || { echo "error: gallery-dl is missing from the APK" >&2; exit 1; }
 echo "   gallery-dl"
+
+# The app's own pictures. It starts without one and only draws nothing where it
+# belongs, so each is looked for by its path inside the app: the ones git tracks
+# and any others in the source folder. p4a may put a ./ before a name.
+PNGS="$({ git -C "$ROOT/android" ls-files -- '*.png' 2>/dev/null || true
+          cd "$ROOT/android" && find grabbit_mobile -name '*.png'; } | sort -u)"
+[ -n "$PNGS" ] || { echo "error: no phone PNGs found in the source to check the APK against" >&2; exit 1; }
+for png in $PNGS; do
+  echo "$LISTING" | sed 's|^\./||' | grep -cxF "$png" > /dev/null \
+    || { echo "error: $png is missing from the APK" >&2; exit 1; }
+  echo "   $png"
+done

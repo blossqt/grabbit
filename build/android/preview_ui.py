@@ -14,6 +14,9 @@ of made-up tasks is enough to see every state at once.
     ... --settings         with the settings page open
     ... --choose           with two downloads picked out, as holding one does
     ... --width 360        as narrow as a smaller phone (412 by default)
+    ... --state empty      what the list says with nothing in it (empty, filtered,
+                           starting or trouble)
+    ... --check            tap through everything and report it
 """
 
 import math
@@ -33,6 +36,8 @@ sys.path.insert(0, os.path.join(ROOT, 'build'))
 
 os.environ.setdefault('ANDROID_PRIVATE', tempfile.mkdtemp(prefix='grabbit-preview-'))
 os.environ.setdefault('KIVY_NO_ARGS', '1')
+# One pixel a dp, so a width given here is the width the layout works to.
+os.environ.setdefault('KIVY_METRICS_DENSITY', '1')
 
 from kivy.config import Config                              # noqa: E402
 
@@ -132,6 +137,7 @@ class FakeEngine:
     site = None             # a SampleSite, when the page is being looked at
     post = False            # a web link stands for its post of several slides
     controls = context = None       # DownloadService, on a phone
+    failing = ''                    # why the list is not updating, if so
 
     def __init__(self, settings, on_change=None, on_message=None, controls=None,
                  context=None, schedule=None):
@@ -152,6 +158,9 @@ class FakeEngine:
 
     def start(self):
         return True
+
+    def launch(self):
+        self.failing = ''
 
     def expect(self, title):
         self.expected.append(title)
@@ -270,6 +279,16 @@ def reveal(widget):
     else:
         parent.scroll_to(widget, padding=10, animate=False)
     settle()
+
+
+def row_of(app, task_id):
+    """A download's row, scrolled to first: only those near the screen are made."""
+    from grabbit_mobile.ui.rows import STEP
+    room = app.list.height - app.scroll.height
+    if task_id not in app._rows and room > 0:
+        app.scroll.scroll_y = 1 - min(1.0, app.list.order.index(task_id) * STEP / room)
+    settle()
+    return app._rows[task_id]
 
 
 def settle(frames: int = 3):
@@ -799,6 +818,7 @@ def check_finished(app, report):
         settle()
 
         rows = app._rows
+        row = lambda task: row_of(app, task.id)         # scrolled to, so it is made
         middles = {round(w.to_window(*w.center)[1] - row.heading.to_window(*row.heading.center)[1], 1)
                    for row in rows.values()
                    for w in (row.glyph, row.title, *row.heading.children)}
@@ -811,30 +831,31 @@ def check_finished(app, report):
                [path for path, _ in runs][:2] == [fonts.FONTS.chain[-1], primary]
                and '🇺' not in ''.join(piece for _, piece in runs),
                ' | '.join(f'{os.path.basename(path)}: {piece!r}' for path, piece in runs))
-        with_share = sorted(task_id for task_id, row in rows.items()
-                            if row.share_button.parent is row.heading)
+        every = list(app.list.order)
+        with_share = sorted(task_id for task_id in every
+                            if row_of(app, task_id).share_button.parent is row_of(app, task_id).heading)
         report('completed downloads carry a share button, and nothing else does',
-               with_share == sorted([video.id, photo.id]), f'{len(with_share)} of {len(rows)} rows')
+               with_share == sorted([video.id, photo.id]), f'{len(with_share)} of {len(every)} rows')
         report('a torrent still seeding has its pause button instead',
-               rows[torrent.id].toggle_button.parent is rows[torrent.id].heading
-               and rows[torrent.id].toggle_button.kind == 'pause')
+               row(torrent).toggle_button.parent is row(torrent).heading
+               and row(torrent).toggle_button.kind == 'pause')
 
-        reveal(rows[video.id].title)
-        tap(rows[video.id].title)
+        reveal(row(video).title)
+        tap(row(video).title)
         report("tapping a finished download's name opens its file",
                hands.opened[-1:] == [video.file_path], str(hands.opened[-1:]))
-        reveal(rows[photo.id].detail)
-        tap(rows[photo.id].detail)
+        reveal(row(photo).detail)
+        tap(row(photo).detail)
         report('and so does its status line',
-               hands.opened[-1:] == [photo.file_path], rows[photo.id].detail.text)
-        reveal(rows[video.id].share_button)
-        tap(rows[video.id].share_button)
+               hands.opened[-1:] == [photo.file_path], row(photo).detail.text)
+        reveal(row(video).share_button)
+        tap(row(video).share_button)
         report('the share button shares that file', hands.shared[-1:] == [[video.file_path]],
                str(hands.shared[-1:]))
 
         count = len(hands.opened)
-        reveal(rows[torrent.id].title)
-        tap(rows[torrent.id].title)
+        reveal(row(torrent).title)
+        tap(row(torrent).title)
         wait_until(lambda: app.details is not None and app.details.parent is Window, 3)
         settle(3)
         from grabbit_mobile.ui.details import FileLine
@@ -851,8 +872,8 @@ def check_finished(app, report):
 
         # Picking out.
         before = paused.state
-        reveal(rows[paused.id].detail)
-        hold(rows[paused.id].detail)
+        reveal(row(paused).detail)
+        hold(row(paused).detail)
         report('holding a download picks it out, with a buzz',
                app.choosing and app.chosen == {paused.id} and hands.buzzes == 1
                and app.choose_bar.parent is app.top_slot
@@ -861,22 +882,22 @@ def check_finished(app, report):
         report('and the finger that held it is not also a tap',
                paused.state == before, f'{before} -> {paused.state}')
         report('its ring is ticked, and the buttons on the rows make way',
-               rows[paused.id].glyph._kind == 'chosen' and rows[video.id].glyph._kind == 'unchosen'
+               row(paused).glyph._kind == 'chosen' and row(video).glyph._kind == 'unchosen'
                and all(row.details_button.parent is None for row in rows.values()))
         opened = len(hands.opened)
-        reveal(rows[video.id].title)
-        tap(rows[video.id].title)
+        reveal(row(video).title)
+        tap(row(video).title)
         report('a tap then picks another, rather than opening it',
                app.chosen == {paused.id, video.id} and len(hands.opened) == opened
                and app.chosen_label.text == '2 selected', app.chosen_label.text)
-        reveal(rows[video.id].detail)
-        tap(rows[video.id].detail)
+        reveal(row(video).detail)
+        tap(row(video).detail)
         report('and a second tap drops it again', app.chosen == {paused.id})
 
         tap(app.choose_all_button)
-        report('Select all picks every download on show',
-               app.chosen == set(rows) and app.choose_all_button.text == 'Deselect',
-               f'{len(app.chosen)} of {len(rows)}')
+        report('Select all picks every download the filters show, made into rows or not',
+               app.chosen == set(app.list.order) and app.choose_all_button.text == 'Deselect',
+               f'{len(app.chosen)} of {len(app.list.order)}, {len(rows)} made')
         buttons = [app.choose_all_button, app.share_chosen_button, app.remove_chosen_button]
         report('every button while picking has room for its word',
                labels_clear(buttons, room=BUTTON_MARGIN), f'{Window.width}px wide')
@@ -886,10 +907,10 @@ def check_finished(app, report):
                and not app.choosing, f'{len(hands.shared[-1])} files')
 
         count = len(list(app.engine.store))
-        reveal(rows[video.id].title)
-        hold(rows[video.id].title)
-        reveal(rows[photo.id].title)
-        tap(rows[photo.id].title)
+        reveal(row(video).title)
+        hold(row(video).title)
+        reveal(row(photo).title)
+        tap(row(photo).title)
         tap(app.remove_chosen_button)
         settle(6)
         dialog = open_dialog()
@@ -905,16 +926,16 @@ def check_finished(app, report):
                and photo.id not in rows and not app.choosing,
                f'{count} -> {len(list(app.engine.store))}')
 
-        reveal(rows[paused.id].title)
-        hold(rows[paused.id].title)
+        reveal(row(paused).title)
+        hold(row(paused).title)
         Window.dispatch('on_keyboard', 27, 0, None, [])
         settle()
         report('Back stops picking, and removes nothing',
                not app.choosing and paused.id in rows and all(
                    row.details_button.parent is row.heading for row in rows.values()))
 
-        reveal(rows[paused.id].title)
-        hold(rows[paused.id].title)
+        reveal(row(paused).title)
+        hold(row(paused).title)
         reveal(app._status_chips['seeding'])
         tap(app._status_chips['seeding'])
         report('a filter that hides the picked ones stops picking',
@@ -922,16 +943,16 @@ def check_finished(app, report):
         reveal(app._status_chips['all'])
         tap(app._status_chips['all'])
 
-        reveal(rows[paused.id].title)
-        hold(rows[paused.id].title, wander=dp(60))
+        reveal(row(paused).title)
+        hold(row(paused).title, wander=dp(60))
         report('a finger sliding along a download does not pick it', not app.choosing)
 
         os.remove(chosen_files[0])
         os.remove(chosen_files[1])
         os.remove(os.path.join(folder, 'Holiday', 'notes.txt'))
         opened = len(hands.opened)
-        reveal(rows[torrent.id].title)
-        tap(rows[torrent.id].title)
+        reveal(row(torrent).title)
+        tap(row(torrent).title)
         settle()
         report('a download whose files are gone says so, rather than opening nothing',
                len(hands.opened) == opened and 'moved or deleted' in app.message.text,
@@ -1016,15 +1037,15 @@ def check(app):
     tap(app._status_chips['completed'])
     completed = [t for t in app.engine.store if t.state == State.COMPLETED]
     report('a status filter narrows the list', app.status_filter == 'completed'
-           and len(app._rows) == len(completed), f'{len(app._rows)} rows shown')
+           and set(app.list.order) == {t.id for t in completed}, f'{len(app.list.order)} shown')
     reveal(app._status_chips['all'])
     tap(app._status_chips['all'])
 
     reveal(app._kind_chips['torrent'])
     tap(app._kind_chips['torrent'])
     report('a type filter narrows the list', app.kind_filter == 'torrent'
-           and all(t.is_torrent for t in app.engine.store if t.id in app._rows),
-           f'{len(app._rows)} rows shown')
+           and all(t.is_torrent for t in app.engine.store if t.id in app.list.order),
+           f'{len(app.list.order)} shown')
     reveal(app._kind_chips['all'])
     tap(app._kind_chips['all'])
 
@@ -1036,12 +1057,12 @@ def check(app):
         tap(app.graph_chip)
 
     # The row at the top of the list: the newest.
-    top = next(i for i, r in app._rows.items() if r is app.list.children[-1])
-    first = app.engine.store.get(top)
+    top = max(app._rows.values(), key=lambda r: r.y)
+    first = app.engine.store.get(top.task_id)
     report('the newest download is at the top of the list, as on the desktop',
            first is max(app.engine.store, key=lambda t: t.added_at), first.name)
     app.select_task('')          # start from nothing selected
-    row = app._rows[first.id]
+    row = row_of(app, first.id)
     tap(row.title)
     chosen = app.selected_id == first.id and first.name in app.graph.caption.text
     tap(row.title)               # and tapping it again goes back to the totals
@@ -1050,7 +1071,7 @@ def check(app):
 
     running = next((t for t in app.engine.store if t.state == State.DOWNLOADING), None)
     if running is not None:
-        row = app._rows[running.id]
+        row = row_of(app, running.id)
         reveal(row.detail)
         tap(row.detail)
         report('tapping the status line does not pause anything any more',
@@ -1070,12 +1091,12 @@ def check(app):
     failed = next((t for t in app.engine.store if t.state == State.ERROR), None)
     if failed is not None:
         report('a failed download offers to try again instead',
-               app._rows[failed.id].toggle_button.kind == 'retry')
+               row_of(app, failed.id).toggle_button.kind == 'retry')
     done = next((t for t in app.engine.store if t.state == State.COMPLETED), None)
     if done is not None:
         report('and a finished one has share in its place',
-               app._rows[done.id].toggle_button.parent is None
-               and app._rows[done.id].share_button.parent is app._rows[done.id].heading)
+               row_of(app, done.id).toggle_button.parent is None
+               and row_of(app, done.id).share_button.parent is row_of(app, done.id).heading)
 
     app.open_details(first.id)
     opened = app.details.title.text == (first.name or first.source)
@@ -1161,9 +1182,54 @@ def show_page(app, kind: str, shot: str | None):
         wait_until(lambda: page.picture.opacity == 1, 10)
     if shot:
         settle()
-        Window.screenshot(name=shot)
+        snap(shot)
         site.close()
         app.stop()
+
+
+def fit_window(width: int, height: int = 892):
+    """About this many pixels wide (to within one): a scaled desktop screen would otherwise make the window
+    wider than the phone being looked at."""
+    EventLoop.ensure_window()
+    scale = width / Window.width
+    if abs(scale - 1) > 0.01:
+        Window.system_size = (round(width * scale), round(height * scale))
+        settle(6)
+
+
+def snap(path: str):
+    """A screenshot, read four bytes a pixel: Kivy's own reads three, and comes out skewed unless the
+    window's width is a multiple of four."""
+    from PIL import Image
+    from kivy.graphics.opengl import GL_RGBA, GL_UNSIGNED_BYTE, glReadPixels
+    size = (Window.width, Window.height)
+    pixels = glReadPixels(0, 0, *size, GL_RGBA, GL_UNSIGNED_BYTE)
+    Image.frombytes('RGBA', size, pixels).transpose(Image.Transpose.FLIP_TOP_BOTTOM).convert('RGB').save(path)
+
+
+def show_state(app, state: str, shot: str | None):
+    """The list with nothing to list, or with the downloader in trouble."""
+    app.show_graph(False)
+    engine = app.engine
+    if state in ('empty', 'starting'):
+        for task in list(engine.store):
+            engine.store.remove(task.id)
+        engine.stats = {}
+    if state == 'starting':
+        engine.connected = engine.running = False
+    if state == 'trouble':
+        engine.failing = 'The downloader is not responding. Grabbit is trying again.'
+    if state == 'filtered':
+        for task in list(engine.store):
+            if task.state == State.ERROR:
+                engine.store.remove(task.id)
+        app._choose_status('error')
+    app.refresh()
+    if shot:
+        def take(_):
+            snap(shot)
+            app.stop()
+        Clock.schedule_once(take, 0.8)
 
 
 # Every check for updates the app makes, answered by nothing_newer.
@@ -1181,6 +1247,7 @@ def nothing_newer(platform, current=None, timeout=15):
 def main():
     phone.RemoteEngine = FakeEngine
     phone.updates.check = nothing_newer
+    fit_window(int(sys.argv[sys.argv.index('--width') + 1]) if '--width' in sys.argv else 412)
     app = phone.GrabbitApp()
 
     # No phone here, so skip the parts that talk to Android.
@@ -1197,8 +1264,8 @@ def main():
         app.show_graph(True)
         for _ in range(40):
             app.engine.advance()
-            app.graph.push(app.engine.stats['download_speed'], app.engine.stats['upload_speed'])
-            app.graph.push_tasks(app.engine.store)
+            app.history.push(app.engine.stats['download_speed'], app.engine.stats['upload_speed'])
+            app.history.push_tasks(app.engine.store)
         app.select_task(list(app.engine.store)[0].id)
         app.refresh()
         if '--update' in sys.argv:
@@ -1214,10 +1281,13 @@ def main():
         if '--page' in sys.argv:
             show_page(app, sys.argv[sys.argv.index('--page') + 1], shot)
             return
+        if '--state' in sys.argv:
+            show_state(app, sys.argv[sys.argv.index('--state') + 1], shot)
+            return
         Clock.schedule_interval(tick, 1.0)
         if shot:
             def sheet(_):
-                Window.screenshot(name=shot)
+                snap(shot)
                 if '--details' in sys.argv:
                     app.open_details(list(app.engine.store)[1].id)
                     # Every tab, so a broken one shows up here rather than on
@@ -1227,25 +1297,25 @@ def main():
                     wanted = sys.argv[sys.argv.index('--tab') + 1] if '--tab' in sys.argv else 'General'
                     app.details.show_tab(wanted)
                     Clock.schedule_once(
-                        lambda _: (Window.screenshot(name=shot), app.stop()), 0.8)
+                        lambda _: (snap(shot), app.stop()), 0.8)
                 elif '--choose' in sys.argv:
                     # Two downloads picked out, as holding one and tapping another leaves them.
                     ids = [t.id for t in app.engine.store]
                     app.start_choosing(ids[2])
                     app.toggle_chosen(ids[4])
                     Clock.schedule_once(
-                        lambda _: (Window.screenshot(name=shot), app.stop()), 0.8)
+                        lambda _: (snap(shot), app.stop()), 0.8)
                 elif '--settings' in sys.argv:
                     app.open_settings()
                     Clock.schedule_once(
-                        lambda _: (Window.screenshot(name=shot), app.stop()), 0.8)
+                        lambda _: (snap(shot), app.stop()), 0.8)
                 elif '--dialog' in sys.argv:
                     if sys.argv[sys.argv.index('--dialog') + 1] == 'storage':
                         app.ask_for_storage()
                     else:
                         app.confirm_remove(list(app.engine.store)[0].id)
                     Clock.schedule_once(
-                        lambda _: (Window.screenshot(name=shot), app.stop()), 0.8)
+                        lambda _: (snap(shot), app.stop()), 0.8)
                 else:
                     app.stop()
             Clock.schedule_once(sheet, 0.6)
