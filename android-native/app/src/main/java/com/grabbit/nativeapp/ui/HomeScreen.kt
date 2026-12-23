@@ -15,18 +15,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -121,6 +122,7 @@ fun HomeScreen(
     onFilesSettings: () -> Unit = {},
     onFilesDismiss: () -> Unit = {},
     initialSelection: List<String> = emptyList(),
+    covered: Boolean = false,
 ) {
     val status = rememberSaveable { mutableStateOf("all") }
     val kind = rememberSaveable { mutableStateOf("all") }
@@ -152,15 +154,28 @@ fun HomeScreen(
 
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    // The newest words replace what is showing rather than waiting behind it.
+    suspend fun say(text: String, duration: SnackbarDuration) {
+        snackbar.currentSnackbarData?.dismiss()
+        snackbar.showSnackbar(text, duration = duration)
+    }
     val message by remember(home) { derivedStateOf { home().message } }
-    LaunchedEffect(message?.number) {
+    // Saved, so that a rotation does not say the same thing twice.
+    val said = rememberSaveable { mutableStateOf("") }
+    // Held while the link page covers this screen, and so the snackbar.
+    LaunchedEffect(message?.number, covered) {
         val current = message ?: return@LaunchedEffect
-        snackbar.showSnackbar(
-            current.text,
-            duration = if (current.isError) SnackbarDuration.Long else SnackbarDuration.Short,
-        )
+        if (covered) return@LaunchedEffect
+        val key = "${current.number}:${current.text}"
+        if (said.value != key) {
+            said.value = key
+            say(current.text, if (current.isError) SnackbarDuration.Long else SnackbarDuration.Short)
+        }
         engine.dismissMessage(current.number)
     }
+
+    val list = rememberLazyListState()
+    val starting = remember(home) { derivedStateOf { home().link == Link.STARTING } }
 
     val actions = remember(engine, byId) {
         fun flip(id: String) {
@@ -191,7 +206,7 @@ fun HomeScreen(
     }
 
     Scaffold(
-        modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
         topBar = {
             if (selecting) {
                 SelectionBar(
@@ -205,7 +220,7 @@ fun HomeScreen(
                     onShare = {
                         val ready = selection.value.filter { byId.value[it]?.finished == true }
                         if (ready.isEmpty()) {
-                            scope.launch { snackbar.showSnackbar("Only a finished download can be shared") }
+                            scope.launch { say("Only a finished download can be shared", SnackbarDuration.Short) }
                         } else {
                             engine.share(ready)
                             picked.value = ArrayList()
@@ -222,6 +237,7 @@ fun HomeScreen(
         // Top padding outside the list, so the filters stick below the title and not under it.
         LazyColumn(
             Modifier.fillMaxSize().padding(top = inner.calculateTopPadding()).testTag("list"),
+            state = list,
             contentPadding = PaddingValues(bottom = inner.calculateBottomPadding() + 12.dp),
         ) {
             item(key = "add", contentType = "add") {
@@ -233,13 +249,19 @@ fun HomeScreen(
                 }
             }
             stickyHeader(key = "filters", contentType = "filters") {
-                Filters(home, status, kind)
+                Filters(home, status, kind, onPicked = {
+                    // Scrolled down: the new list starts from its top, under the chips.
+                    val header = if (showFilesCard) 2 else 1
+                    if (list.firstVisibleItemIndex >= header) list.requestScrollToItem(header)
+                })
             }
             item(key = "note", contentType = "note") { EngineNote(home) }
-            if (visible.value.isEmpty()) {
+            val filtered = status.value != "all" || kind.value != "all"
+            // Not while starting: the list may simply not have arrived yet.
+            if (visible.value.isEmpty() && (filtered || !starting.value)) {
                 item(key = "empty", contentType = "empty") {
                     EmptyState(
-                        filtered = status.value != "all" || kind.value != "all",
+                        filtered = filtered,
                         modifier = Modifier.fillParentMaxHeight(0.6f),
                     )
                 }
@@ -432,7 +454,12 @@ private fun FilesCard(onSettings: () -> Unit, onDismiss: () -> Unit, modifier: M
 }
 
 @Composable
-private fun Filters(home: () -> Home, status: MutableState<String>, kind: MutableState<String>) {
+private fun Filters(
+    home: () -> Home,
+    status: MutableState<String>,
+    kind: MutableState<String>,
+    onPicked: () -> Unit,
+) {
     val counts by remember(home) {
         derivedStateOf(structuralEqualityPolicy()) {
             val downloads = home().downloads
@@ -453,7 +480,10 @@ private fun Filters(home: () -> Home, status: MutableState<String>, kind: Mutabl
             HanamiChip(
                 if (count > 0) "$label  $count" else label,
                 selected = status.value == key,
-                onClick = { status.value = key },
+                onClick = {
+                    status.value = key
+                    onPicked()
+                },
                 modifier = Modifier.testTag("status:$key"),
             )
         }
@@ -462,7 +492,10 @@ private fun Filters(home: () -> Home, status: MutableState<String>, kind: Mutabl
             HanamiChip(
                 label,
                 selected = kind.value == key,
-                onClick = { kind.value = key },
+                onClick = {
+                    kind.value = key
+                    onPicked()
+                },
                 modifier = Modifier.testTag("kind:$key"),
             )
         }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -26,7 +27,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -49,9 +50,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,6 +114,7 @@ private fun Buttons(state: LinkState, onClose: () -> Unit, onRetry: () -> Unit, 
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         PaneButton("Cancel", onClose, Modifier.weight(1f))
         when {
@@ -115,6 +122,8 @@ private fun Buttons(state: LinkState, onClose: () -> Unit, onRetry: () -> Unit, 
                 PaneButton("Retry", onRetry, Modifier.weight(1f))
                 PinkButton("Save as a file", { onDownload(Choice(asFile = true)) }, Modifier.weight(1.4f))
             }
+            // A file that could not be copied has no address to read again.
+            (state as? LinkState.Broken)?.url?.isEmpty() == true -> Unit
             failed -> PinkButton("Retry", onRetry, Modifier.weight(1f))
             else -> PinkButton(
                 "Download",
@@ -124,6 +133,13 @@ private fun Buttons(state: LinkState, onClose: () -> Unit, onRetry: () -> Unit, 
             )
         }
     }
+}
+
+/** 16:9 across the page, but never so tall that a phone on its side shows nothing else. */
+@Composable
+private fun pictureShape(): Modifier {
+    val tallest = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * 0.4f).toDp() }
+    return Modifier.heightIn(max = tallest).aspectRatio(16f / 9f)
 }
 
 /** A quiet stand-in where the picture will be. */
@@ -136,11 +152,13 @@ private fun Reading(url: String, modifier: Modifier) {
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
         label = "glow",
     )
-    Column(modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+            pictureShape()
+                .align(Alignment.CenterHorizontally)
                 // Read in the layer, so the pulse never composes anything.
                 .graphicsLayer { alpha = glow.value }
                 .clip(MaterialTheme.shapes.large)
@@ -148,7 +166,7 @@ private fun Reading(url: String, modifier: Modifier) {
             contentAlignment = Alignment.Center,
         ) { CircularProgressIndicator(Modifier.size(32.dp)) }
         Text("Reading the link…", style = MaterialTheme.typography.titleMedium)
-        Text(
+        if (url.isNotEmpty()) Text(
             url,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
@@ -193,7 +211,7 @@ private fun Offer(choices: ChoiceState, modifier: Modifier) {
     ) {
         item(key = "head", span = { GridItemSpan(maxLineSpan) }, contentType = "head") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!grid) Preview(link)
+                if (!grid) Preview(link, Modifier.align(Alignment.CenterHorizontally))
                 Text(
                     link.title,
                     style = MaterialTheme.typography.titleMedium,
@@ -206,20 +224,19 @@ private fun Offer(choices: ChoiceState, modifier: Modifier) {
             }
         }
         if (grid) {
-            items(link.pieces, key = { it.place }, contentType = { "piece" }) { piece ->
-                Tile(piece, choices)
+            itemsIndexed(link.pieces, key = { _, it -> it.place }, contentType = { _, _ -> "piece" }) { index, piece ->
+                Tile(piece, index + 1, choices)
             }
         }
     }
 }
 
 @Composable
-private fun Preview(link: ReadLink) {
+private fun Preview(link: ReadLink, modifier: Modifier) {
     val shape = MaterialTheme.shapes.large
     Box(
-        Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 9f)
+        modifier
+            .then(pictureShape())
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, LocalHanami.current.panelEdge, shape),
@@ -311,13 +328,18 @@ private fun TickRow(choices: ChoiceState) {
 }
 
 @Composable
-private fun Tile(piece: Piece, choices: ChoiceState) {
+private fun Tile(piece: Piece, number: Int, choices: ChoiceState) {
     // Derived, so ticking one tile composes that tile only.
     val on by remember(piece, choices) { derivedStateOf { piece.place in choices.ticked } }
     val haptics = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.small
     val length = remember(piece) { if (piece.kind == Kind.PHOTO) "" else humanDuration(piece.seconds) }
+    val spoken = when (piece.kind) {
+        Kind.PHOTO -> "Photo $number"
+        Kind.VIDEO -> if (length.isEmpty()) "Video $number" else "Video $number, $length"
+        else -> "File $number"
+    }
     Box(
         Modifier
             .aspectRatio(1f)
@@ -328,7 +350,8 @@ private fun Tile(piece: Piece, choices: ChoiceState) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 choices.ticked = if (wanted) choices.ticked + piece.place else choices.ticked - piece.place
             }
-            .testTag("piece:${piece.place}"),
+            .testTag("piece:${piece.place}")
+            .semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
     ) {
         Icon(glyphFor(piece.kind), contentDescription = null, tint = scheme.onSurfaceVariant)
@@ -350,6 +373,7 @@ private fun Tile(piece: Piece, choices: ChoiceState) {
             Text(
                 length,
                 Modifier
+                    .clearAndSetSemantics {} // already in the tile's description
                     .align(Alignment.BottomStart)
                     .padding(6.dp)
                     .clip(CircleShape)

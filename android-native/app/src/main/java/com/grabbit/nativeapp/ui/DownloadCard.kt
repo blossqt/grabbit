@@ -135,6 +135,8 @@ fun DownloadCard(
         ProgressLine(progress, tint, scheme.secondaryContainer, Modifier.padding(top = 4.dp, end = 8.dp))
         DetailText(
             detail,
+            // Why something failed is worth reading in full.
+            lines = if (face.state == State.ERROR) 4 else 1,
             color = when (face.state) {
                 State.ERROR, State.COMPLETED, State.SEEDING -> tint
                 else -> scheme.onSurfaceVariant
@@ -145,13 +147,13 @@ fun DownloadCard(
 
 /** Its own composable: a new speed composes this one line and nothing else. */
 @Composable
-private fun DetailText(detail: () -> String, color: Color) {
+private fun DetailText(detail: () -> String, lines: Int, color: Color) {
     Text(
         detail(),
         Modifier.padding(top = 6.dp, end = 8.dp),
         color = color,
         style = MaterialTheme.typography.bodySmall,
-        maxLines = 1,
+        maxLines = lines,
         overflow = TextOverflow.Ellipsis,
     )
 }

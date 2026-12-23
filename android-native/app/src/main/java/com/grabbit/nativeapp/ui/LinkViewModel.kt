@@ -4,6 +4,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.grabbit.nativeapp.engine.Choice
@@ -45,20 +46,50 @@ sealed interface LinkState {
     data class Broken(val url: String, val error: String) : LinkState
 }
 
-/** Holds the link page (and the link field) across rotation and other configuration changes. */
-class LinkViewModel : ViewModel() {
-    var text by mutableStateOf("")
+private const val TYPED = "typed"
+private const val OPEN = "open"
+
+/**
+ * Holds the link page (and the link field) across rotation. The typed text and the open link's
+ * address are also saved, to outlive Android ending the process.
+ */
+class LinkViewModel(private val saved: SavedStateHandle) : ViewModel() {
+    private var typed by mutableStateOf(saved.get<String>(TYPED).orEmpty())
+    var text: String
+        get() = typed
+        set(value) {
+            typed = value
+            saved[TYPED] = value
+        }
     var state by mutableStateOf<LinkState>(LinkState.Closed)
         private set
 
     private var engine: Engine? = null
     private var reading: Job? = null
 
-    fun open(engine: Engine, url: String) {
+    fun open(engine: Engine, url: String) = start(engine, url) { url }
+
+    /** A link another app sent; getting it may mean copying a file first. */
+    fun openShared(engine: Engine, link: suspend () -> String?) = start(engine, null, link)
+
+    /** After the process was ended: reads the link that was open again. */
+    fun restore(engine: Engine) {
+        if (state != LinkState.Closed) return
+        saved.get<String>(OPEN)?.let { open(engine, it) }
+    }
+
+    private fun start(engine: Engine, known: String?, link: suspend () -> String?) {
         close()
         this.engine = engine
-        state = LinkState.Reading(url)
+        state = LinkState.Reading(known.orEmpty())
         reading = viewModelScope.launch {
+            val url = known ?: link()
+            if (url == null) {
+                state = LinkState.Broken("", "That file could not be read")
+                return@launch
+            }
+            saved[OPEN] = url
+            state = LinkState.Reading(url)
             state = try {
                 LinkState.Read(url, ChoiceState(engine.read(url)))
             } catch (cancelled: CancellationException) {
@@ -83,6 +114,7 @@ class LinkViewModel : ViewModel() {
         reading?.cancel()
         reading = null
         (state as? LinkState.Read)?.let { engine?.forget(it.choices.link) }
+        saved.remove<String>(OPEN)
         state = LinkState.Closed
     }
 
@@ -91,9 +123,13 @@ class LinkViewModel : ViewModel() {
         val now = state as? LinkState.Read ?: return false
         engine?.download(now.choices.link, choice) ?: return false
         if (now.url in text) text = ""
+        saved.remove<String>(OPEN)
         state = LinkState.Closed
         return true
     }
 
-    override fun onCleared() = close()
+    override fun onCleared() {
+        reading?.cancel()
+        (state as? LinkState.Read)?.let { engine?.forget(it.choices.link) }
+    }
 }

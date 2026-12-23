@@ -56,6 +56,7 @@ fun GrabbitRoot(
             onFilesSettings = onFilesSettings,
             onFilesDismiss = onFilesDismiss,
             initialSelection = initialSelection,
+            covered = open,
         )
 
         // What the page showed last, so that it does not go blank while it slides away.

@@ -1,5 +1,6 @@
 package com.grabbit.nativeapp
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,7 +22,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import androidx.lifecycle.lifecycleScope
 import com.grabbit.nativeapp.engine.Engine
 import com.grabbit.nativeapp.engine.EngineRepository
 import com.grabbit.nativeapp.engine.allFilesAccessIntent
@@ -33,7 +33,6 @@ import com.grabbit.nativeapp.engine.takeLink
 import com.grabbit.nativeapp.ui.LinkViewModel
 import com.grabbit.nativeapp.ui.dev.FakeEngine
 import com.grabbit.nativeapp.ui.dev.demoPictures
-import kotlinx.coroutines.launch
 
 private const val ASKED_NOTIFICATIONS = "asked-notifications"
 private const val ASKED_STORAGE = "asked-storage"
@@ -64,8 +63,11 @@ class MainActivity : ComponentActivity() {
 
         val screen = if (demo) intent.getStringExtra("screen") else null
         val selection = if (screen == "select") engine.home.value.downloads.take(2).map { it.id } else emptyList()
-        // Only the first time: after a rotation the page is already in the view model.
-        if (savedInstanceState == null) {
+        // Only the first time: after a rotation the page is already in the view model, and after
+        // Android has ended the process it reads the link that was open again.
+        if (savedInstanceState != null) {
+            links.restore(engine)
+        } else {
             when (screen) {
                 "link" -> links.open(engine, "https://example.com/video/northern-lights")
                 "post" -> links.open(engine, "https://example.com/post/coast")
@@ -128,8 +130,7 @@ class MainActivity : ComponentActivity() {
 
     /** A link or torrent another app sent. */
     private fun take(intent: Intent) {
-        val link = takeLink(this, intent) ?: return
-        lifecycleScope.launch { link()?.let { links.open(engine, it) } }
+        takeLink(this, intent)?.let { links.openShared(engine, it) }
     }
 
     private fun fake(): FakeEngine =
@@ -148,7 +149,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 120 Hz where the screen has it and Android has not already chosen it. */
+    /** 120 Hz where the screen has it: asked for outright, as what is on now may soon drop. */
     private fun askForFastestScreen() {
         @Suppress("DEPRECATION")
         val screen: Display = (if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay)
@@ -157,9 +158,7 @@ class MainActivity : ComponentActivity() {
         val best = screen.supportedModes
             .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
             .maxByOrNull { it.refreshRate } ?: return
-        if (best.refreshRate > now.refreshRate + 1f) {
-            window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
-        }
+        window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
     }
 
     /** Asked once, at the first download, when the question makes sense. */
@@ -180,7 +179,10 @@ class MainActivity : ComponentActivity() {
     private fun openFileSettings() {
         val settings = allFilesAccessIntent(this) ?: return
         // A few phones have neither page; there is then nothing to open.
-        runCatching { startActivity(settings) }
+        try {
+            startActivity(settings)
+        } catch (_: ActivityNotFoundException) {
+        }
     }
 
     private companion object {

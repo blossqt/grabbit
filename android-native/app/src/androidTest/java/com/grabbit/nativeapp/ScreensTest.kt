@@ -1,5 +1,6 @@
 package com.grabbit.nativeapp
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
@@ -10,7 +11,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.grabbit.nativeapp.engine.Choice
 import com.grabbit.nativeapp.engine.Download
@@ -29,6 +32,7 @@ import com.grabbit.nativeapp.ui.LinkScreen
 import com.grabbit.nativeapp.ui.LinkState
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,7 +50,7 @@ class ScreensTest {
         ),
     )
 
-    private fun showHome() = screen.setContent {
+    private fun showHome(engine: RecordingEngine = this.engine) = screen.setContent {
         HanamiTheme {
             HomeScreen(
                 home = { engine.home.value },
@@ -110,6 +114,26 @@ class ScreensTest {
         removeButton("done").performClick()
         screen.onNodeWithText("Keep the file").performClick()
         screen.runOnIdle { assertEquals(listOf(listOf("done") to false), engine.removed) }
+    }
+
+    @Test
+    fun aFailureIsShownOverSeveralLines() {
+        val why = "The site said no. ".repeat(12)
+        showHome(RecordingEngine(listOf(download("broken", State.ERROR).copy(error = why))))
+        val layout = mutableListOf<TextLayoutResult>()
+        screen.onNodeWithText("Failed", substring = true, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+        screen.runOnIdle { assertTrue(layout.single().lineCount > 1) }
+    }
+
+    @Test
+    fun nothingIsCalledEmptyWhileStarting() {
+        val starting = RecordingEngine(emptyList())
+        starting.home.value = Home(link = Link.STARTING)
+        showHome(starting)
+        screen.onNodeWithText("Nothing to download yet").assertDoesNotExist()
+        screen.runOnIdle { starting.home.value = Home(link = Link.READY) }
+        screen.onNodeWithText("Nothing to download yet").assertExists()
     }
 
     @Test
