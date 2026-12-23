@@ -31,9 +31,11 @@ EventLoop.ensure_window()
 if Window not in EventLoop.event_listeners:
     EventLoop.add_event_listener(Window)
 
+from grabbit.tasks import State, Task  # noqa: E402
 from grabbit_mobile.ui import motion  # noqa: E402
 from grabbit_mobile.ui.blossom import Blossom  # noqa: E402
 from grabbit_mobile.ui.motion import ripple  # noqa: E402
+from grabbit_mobile.ui.rows import TaskRow  # noqa: E402
 from grabbit_mobile.ui.scrolling import TouchScroll  # noqa: E402
 
 # A frame or two on a desktop; far under the fifth of a second Kivy waits.
@@ -330,6 +332,52 @@ class Taps(unittest.TestCase):
         frames(0.6)
         self.assertEqual(len(self.buttons[1].released), 0)
         self.assertEqual(self.buttons[1].state, 'normal')
+
+    def add_row(self):
+        """A download's own card, at the top of the list."""
+        row = TaskRow()
+        self.column.add_widget(row, index=len(self.column.children))
+        self.column.height += row.height
+        row.show(Task(id='one', name='A download', state=State.DOWNLOADING))
+        frames(0.3)
+        return row
+
+    def test_a_rest_on_a_rows_words_shows_on_the_row(self):
+        row = self.add_row()
+        for words in (row.title, row.detail):
+            touch = Finger.down(words.to_window(*words.center))
+            frames(0.17)
+            self.assertGreater(row.ripple.glow, 0)
+            touch.up()
+            frames(0.7)
+            self.assertEqual((row.ripple._pressed, row.ripple.glow), (False, 0))
+
+    def test_a_row_moved_from_under_a_resting_finger_does_not_stay_lit(self):
+        row = self.add_row()
+        touch = Finger.down(row.glyph.to_window(*row.glyph.center))
+        frames(0.13)
+        self.assertTrue(row.ripple._pressed)
+        # Something comes in above it before the list lets go of the touch.
+        gap = Widget(size_hint_y=None, height=row.height + 9)
+        self.column.add_widget(gap, index=len(self.column.children))
+        self.column.height += gap.height
+        frames(0.25)
+        self.assertFalse(row.ripple._pressed)
+        touch.up()
+        frames(0.7)
+        self.assertEqual(row.ripple.glow, 0)
+
+    def test_a_row_moved_just_before_a_tap_lifts_does_not_stay_lit(self):
+        row = self.add_row()
+        touch = Finger.down(row.glyph.to_window(*row.glyph.center))
+        frames(0.13)
+        gap = Widget(size_hint_y=None, height=row.height + 9)
+        self.column.add_widget(gap, index=len(self.column.children))
+        self.column.height += gap.height
+        frames(0.02)
+        touch.up()
+        frames(0.7)
+        self.assertEqual((row.ripple._pressed, row.ripple.glow), (False, 0))
 
     def test_falling_petals_leave_the_frame_rate_at_rest(self):
         motion.pace(120)

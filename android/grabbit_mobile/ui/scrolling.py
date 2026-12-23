@@ -109,10 +109,27 @@ class TouchScroll(ScrollView):
             return
         x, y = touch.sx * Window.width, touch.sy * Window.height
         widget = _pressable(self._viewport, x, y)
+        if widget is None or widget.disabled:
+            return
+        # A row's name is a button with nothing to show: the row shows for it.
+        while widget is not self._viewport and not isinstance(getattr(widget, 'ripple', None), Ripple):
+            widget = widget.parent
         effect = getattr(widget, 'ripple', None)
-        if isinstance(effect, Ripple) and not widget.disabled:
+        # Not one another finger is holding: that one is its to end.
+        if isinstance(effect, Ripple) and not effect._pressed:
             effect.press(widget.to_widget(x, y))
             touch.ud['grabbit.pressed'] = effect
+
+    def simulate_touch_down(self, touch):
+        """Kivy handing the touch on. What was shown as pressed may have moved
+        from under the finger by now, and would then never hear it lift."""
+        effect = touch.ud.get('grabbit.pressed')
+        if effect is not None:
+            effect.claimed = False
+        result = super().simulate_touch_down(touch)
+        if effect is not None and not effect.claimed:
+            self._hide_press(touch)
+        return result
 
     def _hide_press(self, touch):
         effect = touch.ud.pop('grabbit.pressed', None)

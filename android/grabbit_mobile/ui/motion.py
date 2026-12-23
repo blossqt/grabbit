@@ -132,12 +132,14 @@ class Ripple(EventDispatcher):
         self.widget, self.radius, self.circle, self.color = widget, radius, circle, color
         self.origin = (0, 0)
         self._pressed = False
+        self.claimed = False        # press() since a list last asked
         self.group = InstructionGroup()
         widget.canvas.before.add(self.group)
         self.fbind('spread', self._draw)
         self.fbind('glow', self._draw)
 
     def press(self, pos):
+        self.claimed = True
         if self._pressed:
             return              # shown already, while the list still held the touch
         Animation.cancel_all(self)
