@@ -21,9 +21,10 @@ from grabbit import analyze as analyze_mod
 from grabbit import ondisk
 from grabbit.aria2rpc import Aria2Error, Aria2Process
 from grabbit.tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
-                           CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, task_paths)
+                           CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, direct_options,
+                           note_file, note_out, note_reported, remove_empty_folders, task_paths)
 from grabbit.torrentmeta import parse_torrent, select_file_spec
-from grabbit.util import human_size, ipv6_available, safe_filename, sweep_clips
+from grabbit.util import human_size, ipv6_available, path_inside, safe_filename, sweep_clips
 
 from . import paths
 
@@ -97,6 +98,7 @@ class MobileEngine:
         self._media_queue: list = []
         self._media_gids: dict = {}
         self._held: set = set()             # what hold() stopped, to start again
+        self._named: set = set()            # gids whose file's name aria2 was asked for (_note_out)
         self._retry_at: dict = {}           # task id -> when a failed video goes again
         self._looks: dict = {}              # task id -> the look at its files under way (ondisk)
 
@@ -463,6 +465,8 @@ class MobileEngine:
         except Exception as exc:
             task.state, task.error = State.ERROR, f'unreadable metadata: {exc}'
             return
+        if task.kind == KIND_MAGNET:
+            task.done = 0               # that was the metadata
         task.kind = KIND_TORRENT
         task.name = meta.name or task.name
         task.total = meta.total_size
@@ -488,13 +492,12 @@ class MobileEngine:
 
     def _add_uri(self, task: Task, paused: bool = False):
         paused = self._hold_new(task, paused)
-        options = {'dir': task.save_dir, 'gid': self._gid(task), 'continue': 'true'}
+        options = {**direct_options(task), 'gid': self._gid(task)}
+        self._named.discard(options['gid'])
         connections = task.media.get('connections')
         if connections:
             # Asked to slow down once already (THROTTLED_SIGNS).
             options['max-connection-per-server'] = options['split'] = str(connections)
-        if task.out:
-            options['out'] = './' + task.out
         if task.headers:
             options['header'] = list(task.headers)
         if task.checksum:
@@ -536,11 +539,16 @@ class MobileEngine:
             self._look_first(task, data, paused)
             return
         if verdict == ondisk.OTHER:
+            # What is there isn't this download's: nothing for removing it to take (task_paths).
+            task.gid, task.done, task.completed_at, task.file_path = '', 0, 0.0, ''
+            task.not_own = None
             task.state = State.ERROR
             task.error = (f'Another file named “{task.name}” is already in {task.save_dir}. '
                           'Move or rename it, then start this again.')
             return
         paused = self._hold_new(task, paused)
+        if task.not_own is None and not (task.gid or task.done or task.completed_at):
+            task.not_own = ondisk.already_there(task.save_dir, data, task.select_files)
         options = {'dir': task.save_dir, 'gid': self._gid(task), 'continue': 'true'}
         if verdict == ondisk.CHECK:
             # The pieces already there are hashed, and only those missing or wrong are fetched.
@@ -960,6 +968,8 @@ class MobileEngine:
                 task.state = State.SEEDING
             else:
                 task.state = State.DOWNLOADING
+                if task.done and task.kind in (KIND_HTTP, KIND_IMAGE) and task.gid not in self._named:
+                    self._note_out(task)
         elif state == 'waiting':
             task.state = State.QUEUED
         elif state == 'paused':
@@ -970,6 +980,7 @@ class MobileEngine:
                 task.state = State.PAUSED
         elif state == 'error':
             message = status.get('errorMessage') or 'download failed'
+            self._note_files(task)
             self._forget(task.gid)
             wait = (self._retry_wait(task, message)
                     if task.kind in (KIND_HTTP, KIND_IMAGE) else None)
@@ -990,8 +1001,7 @@ class MobileEngine:
                 task.state = State.COMPLETED
                 task.done = task.total or task.done
                 task.completed_at = task.completed_at or time.time()
-                if not task.file_path and task.out:
-                    task.file_path = os.path.join(task.save_dir, task.out)
+                self._note_files(task)
                 self._forget(task.gid)
 
     def _metadata_ready(self, task: Task):
@@ -1009,6 +1019,23 @@ class MobileEngine:
         # is the same promise.
         self.start_torrent_from_metadata(task, paused=True)
         self.on_message('info', f'{task.name} ({human_size(task.total)}). Tap to start.')
+
+    def _note_out(self, task: Task):
+        """Ask aria2, once, under what name a running download is being saved."""
+        try:
+            files = self.client.call('aria2.getFiles', task.gid) or []
+        except Aria2Error:
+            return
+        self._named.add(task.gid)
+        note_out(task, [entry.get('path') for entry in files])
+
+    def _note_files(self, task: Task):
+        """Where aria2 says the files are, asked before it forgets the download."""
+        try:
+            files = self.client.call('aria2.getFiles', task.gid) or []
+        except Aria2Error:
+            return
+        note_reported(task, [entry.get('path') for entry in files])
 
     def _forget(self, gid: str):
         if gid:
@@ -1124,13 +1151,12 @@ class MobileEngine:
         A phone has no recycle bin to undo this with, and a multi-file torrent
         is a folder, so the containment check earns its place.
         """
-        root = os.path.abspath(inside or '')
-        target = os.path.abspath(path or '')
-        if not root or not target.startswith(root + os.sep):
-            log.warning('refusing to delete %s: outside %s', target, root)
+        target = path_inside(inside, path)
+        if not target:
+            log.warning('refusing to delete %s: outside %s', path, inside)
             return
         try:
-            if os.path.isdir(target):
+            if os.path.isdir(target) and not os.path.islink(target):
                 shutil.rmtree(target, ignore_errors=True)
             elif os.path.exists(target):
                 os.remove(target)
@@ -1160,6 +1186,8 @@ class MobileEngine:
                     pass
             for path in doomed:
                 self._delete(path, task.save_dir)
+            if doomed and task.kind == KIND_TORRENT:
+                remove_empty_folders(task)
             self.store.remove(task_id)
         self.store.save(force=True)
         self._pump_media()

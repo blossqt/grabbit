@@ -167,6 +167,48 @@ def safe_filename(name: str, fallback: str = 'download', max_len: int = 180) -> 
     return name
 
 
+# Characters and names Windows gives a meaning of their own inside a path.
+_NOT_IN_WINDOWS_NAMES = re.compile(r'[<>:"|?*\x00-\x1f]')
+_DEVICES = _RESERVED | {'CONIN$', 'CONOUT$', *(port + digit for port in ('COM', 'LPT') for digit in '¹²³')}
+
+
+def path_inside(folder: str, name: str, pathmod=None) -> str:
+    """name taken as a path in folder, normalised - or '' unless that is strictly inside folder,
+    never the folder itself.
+
+    For any name that came from outside (a torrent's, a magnet's, a saved task's), before the disk
+    or the network is asked anything about it: this goes by the text alone. A full path is taken
+    too, if it is inside. It does not follow links. pathmod is ntpath or posixpath, this
+    platform's when not given.
+    """
+    pathmod = pathmod or os.path
+    if not folder or not name or '\0' in folder or '\0' in name:
+        return ''
+    windows = pathmod.sep == '\\'
+    if windows:
+        drive, rest = pathmod.splitdrive(folder.replace('/', '\\'))
+        if not drive.startswith('\\\\') and not (drive and rest.startswith('\\')):
+            return ''
+        drive, rest = pathmod.splitdrive(name.replace('/', '\\'))
+        if drive and not drive.startswith('\\\\') and not rest.startswith('\\'):
+            return ''           # "C:name" is wherever that drive happens to be
+    elif not pathmod.isabs(folder):
+        return ''
+    root = pathmod.join(pathmod.normpath(folder), '')
+    full = pathmod.normpath(pathmod.join(root, name))
+    if not pathmod.normcase(full).startswith(pathmod.normcase(root)):
+        return ''
+    parts = full.split(pathmod.sep)[root.count(pathmod.sep):]
+    if not all(parts):
+        return ''
+    # A colon names a stream of another file, and Windows drops dots and spaces at the end.
+    if windows and any(part[-1] in '. ' or _NOT_IN_WINDOWS_NAMES.search(part)
+                       # "aux.c" and "con .txt" are the device too, to some versions of Windows.
+                       or part.split('.')[0].rstrip(' ').upper() in _DEVICES for part in parts):
+        return ''
+    return full
+
+
 def unique_path(folder: str, filename: str) -> str:
     """Return folder/filename, adding ' (2)', ' (3)'... if that name is taken."""
     path = os.path.join(folder, filename)
