@@ -23,10 +23,13 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +67,7 @@ class EngineService : Service() {
     private var python: PythonProcess? = null
     private val retryNow = Channel<Unit>(Channel.CONFLATED)
     private var lastStartId = 0
+    private var destroyed = false
     private var failures = 0
 
     private var foreground = false
@@ -129,9 +133,15 @@ class EngineService : Service() {
                     leaving = null
                     PythonHome.ensure(applicationContext)
                 }
-                val running = PythonProcess.start(applicationContext)
+                // Forking is slow enough to stay off the main thread. Not cancellable,
+                // so a process that was started is never left with no owner.
+                val running = withContext(NonCancellable) {
+                    val started = withContext(Dispatchers.IO) { PythonProcess.start(applicationContext) }
+                    if (destroyed) retire(started) else python = started
+                    started
+                }
+                currentCoroutineContext().ensureActive()
                 child = running
-                python = running
                 sendNetwork()
                 sendForeground()
                 for (event in running.events) {
@@ -158,7 +168,7 @@ class EngineService : Service() {
             child?.let { retire(it) }
 
             if (byeAt != null) {
-                leaveForeground()
+                // Still in the foreground if a download was tapped meanwhile; onDestroy leaves it.
                 // False when a start arrived since the goodbye: someone wants it again.
                 if (stopSelfResult(byeAt)) return
                 continue
@@ -384,6 +394,7 @@ class EngineService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         try {
             scope.cancel()
             python?.let { retire(it) }

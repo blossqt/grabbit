@@ -21,17 +21,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.lifecycleScope
 import com.grabbit.nativeapp.engine.Engine
 import com.grabbit.nativeapp.engine.EngineRepository
 import com.grabbit.nativeapp.engine.allFilesAccessIntent
 import com.grabbit.nativeapp.engine.hasAllFilesAccess
-import com.grabbit.nativeapp.engine.linkFrom
 import com.grabbit.nativeapp.engine.linkIn
 import com.grabbit.nativeapp.engine.notificationPermission
 import com.grabbit.nativeapp.engine.storagePermission
+import com.grabbit.nativeapp.engine.takeLink
 import com.grabbit.nativeapp.ui.LinkViewModel
 import com.grabbit.nativeapp.ui.dev.FakeEngine
 import com.grabbit.nativeapp.ui.dev.demoPictures
+import kotlinx.coroutines.launch
 
 private const val ASKED_NOTIFICATIONS = "asked-notifications"
 private const val ASKED_STORAGE = "asked-storage"
@@ -126,7 +128,8 @@ class MainActivity : ComponentActivity() {
 
     /** A link or torrent another app sent. */
     private fun take(intent: Intent) {
-        linkFrom(this, intent)?.let { links.open(engine, it) }
+        val link = takeLink(this, intent) ?: return
+        lifecycleScope.launch { link()?.let { links.open(engine, it) } }
     }
 
     private fun fake(): FakeEngine =

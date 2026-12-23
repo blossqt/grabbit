@@ -23,7 +23,8 @@ Kotlin to Python (stdin):
 ## Socket: the window and Python
 
 TCP on 127.0.0.1, one JSON object a line, as grabbit_mobile/wire.py. First `{"secret":s}`, answered
-`{"ok":true,"boot":s}`. Then `{"id":n,"op":s,...}`, answered `{"id":n,"ok":true,"result":...}` or
+`{"ok":true,"boot":s}`. Until the secret is accepted the line may be 4 KB at most and must arrive
+within 5 s, or Python hangs up. Then `{"id":n,"op":s,...}`, answered `{"id":n,"ok":true,"result":...}` or
 `{"id":n,"ok":false,"error":s}`. Requests on one connection are answered in turn, so reading a
 link uses a connection of its own; closing it means the answer is no longer wanted.
 
@@ -34,7 +35,9 @@ link uses a connection of its own; closing it means the answer is no longer want
   types:[[key,label]],type,qualities:[[key,label]],quality,containers:[[key,label]],container,
   audio:[[key,label]],audio_choice,audio_notes:{key:text},gif_note,
   pieces:[{place,kind:"video|photo|file",picture:{url,headers}|null,seconds}]}`
-- `choose` `{read:id, choice:{type,quality,container,audio,pieces:[place]|null,as_file:b}}`: true
+- `choose` `{read:id, choice:{type,quality,container,audio,pieces:[place]|null,as_file:b}, token:s}`: true.
+  `token` is new for each tap; a request sent again after a lost line carries the same one, and Python,
+  which remembers the last 50 it has done, answers true without adding it twice.
 - `forget` `{read:id}`: true
 - `files` `{task:id}`: the paths of a finished download's files that are still there
 - `pause`, `resume` `{ids}`, `remove` `{ids,delete_files}`: true

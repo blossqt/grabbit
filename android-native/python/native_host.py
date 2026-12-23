@@ -14,7 +14,7 @@ import queue
 import secrets
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 from grabbit import analyze as analyze_mod
 from grabbit import choices
@@ -22,6 +22,7 @@ from grabbit.tasks import KIND_IMAGE, KIND_MEDIA, State
 from grabbit.util import human_duration, human_size, site_name
 
 from grabbit_mobile import host as host_mod
+from grabbit_mobile import wire
 from grabbit_mobile.background import RETRY
 from grabbit_mobile.files import finished, finished_files
 
@@ -29,6 +30,9 @@ log = logging.getLogger(__name__)
 
 # How many read links are kept while the app has not chosen or forgotten them.
 READS_KEPT = 8
+TOKENS_KEPT = 50          # "choose" requests remembered, so a resent one adds nothing
+HELLO_WAIT = 5.0          # seconds, and bytes, a stranger gets to give the secret
+HELLO_LONGEST = 4096
 # Events waiting for an app that has stopped reading; past this they are dropped.
 EVENTS_KEPT = 1000
 
@@ -169,6 +173,8 @@ class NativeHost(host_mod.Host):
         self._reads = OrderedDict()             # id -> Analysis, oldest first
         self._reading = 0
         self._reads_lock = threading.Lock()
+        self._chosen = deque(maxlen=TOKENS_KEPT)      # tokens of the "choose"s done
+        self._choosing = threading.Lock()
         self.aria2 = None                       # its process, once told to stop
 
     # ------------------------------------------------------------ running
@@ -186,6 +192,7 @@ class NativeHost(host_mod.Host):
                 task.gid = ''           # no aria2 holds anything: nothing to ask it about
         self._follow_network()
         self.server = host_mod._Server(('127.0.0.1', 0), self)
+        self.server.RequestHandlerClass = _Conversation
         threading.Thread(target=self.server.serve_forever, name='grabbit-host',
                          daemon=True).start()
         self.service.event('ready', port=self.server.server_address[1], secret=self.secret)
@@ -221,7 +228,8 @@ class NativeHost(host_mod.Host):
         if op == 'read':
             return self.read(str(request.get('url') or ''))
         if op == 'choose':
-            return self.choose(str(request.get('read')), request.get('choice') or {})
+            return self.choose(str(request.get('read')), request.get('choice') or {},
+                               str(request.get('token') or ''))
         if op == 'forget':
             with self._reads_lock:
                 self._reads.pop(str(request.get('read')), None)
@@ -274,7 +282,17 @@ class NativeHost(host_mod.Host):
                 self._reads.popitem(last=False)
         return {'id': read_id, **described}
 
-    def choose(self, read_id: str, choice: dict) -> bool:
+    def choose(self, read_id: str, choice: dict, token: str = '') -> bool:
+        # Held throughout: the same request can come again on another connection.
+        with self._choosing:
+            if token and token in self._chosen:
+                return True
+            self._add(read_id, choice)
+            if token:
+                self._chosen.append(token)
+        return True
+
+    def _add(self, read_id: str, choice: dict) -> None:
         with self._reads_lock:
             analysis = self._reads.get(read_id)
         if analysis is None:
@@ -284,7 +302,54 @@ class NativeHost(host_mod.Host):
             raise ValueError('The download engine is not running')
         remember(self.settings, chosen)
         self.engine.add_analysis(analysis, chosen)
-        return True
+
+
+class _Conversation(host_mod._Conversation):
+    """host's, but anything on the phone can reach the port: until the secret is
+    given, a connection gets little room and little time."""
+
+    def handle(self):
+        host = self.server.host
+        host.connections.add(self.request)
+        reader = wire.Reader(self.request)
+        try:
+            if not self._hello(reader, host.secret):
+                return
+            wire.send(self.request, {'ok': True, 'boot': host.boot})
+            while True:
+                request = reader.read()
+                if request is None:
+                    return
+                reply = {'id': request.get('id')}
+                try:
+                    reply['result'] = host.answer(request)
+                    reply['ok'] = True
+                except Exception as exc:
+                    log.exception('could not do %r for the app', request.get('op'))
+                    reply['ok'] = False
+                    reply['error'] = str(exc) or exc.__class__.__name__
+                wire.send(self.request, reply)
+        except (OSError, ValueError) as exc:
+            log.info('a connection went away: %s', exc)
+        finally:
+            host.connections.discard(self.request)
+
+    def _hello(self, reader, secret: str) -> bool:
+        deadline = time.monotonic() + HELLO_WAIT       # for the whole line, however it trickles
+        while b'\n' not in reader.buffer:
+            left = deadline - time.monotonic()
+            room = HELLO_LONGEST - len(reader.buffer)
+            if left <= 0 or room <= 0:
+                return False
+            self.request.settimeout(left)
+            chunk = self.request.recv(room)
+            if not chunk:
+                return False
+            reader.buffer += chunk
+        self.request.settimeout(None)
+        hello = reader.read()
+        return (isinstance(hello, dict)
+                and secrets.compare_digest(str(hello.get('secret', '')).encode(), secret.encode()))
 
 
 # ------------------------------------------------------------ downloads, drawn

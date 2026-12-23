@@ -109,7 +109,7 @@ jobs:
       - name: Build
         working-directory: android-native
         run: |
-          if [ '${{ matrix.abi }}' = arm64-v8a ]; then tasks='testReleaseUnitTest assembleRelease'
+          if [ '${{ matrix.abi }}' = arm64-v8a ]; then tasks='testDebugUnitTest assembleRelease'
           else tasks='assembleRelease assembleDemo assembleDebug assembleDebugAndroidTest'; fi
           gradle --no-daemon --console=plain -Pabi=${{ matrix.abi }} -Pbuild=${{ github.run_number }} $tasks
           ls -l app/build/outputs/apk/*/*.apk app/build/outputs/apk/*/*/*.apk 2>/dev/null || true

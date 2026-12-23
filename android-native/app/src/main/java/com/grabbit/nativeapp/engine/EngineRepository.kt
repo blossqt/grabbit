@@ -23,6 +23,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -47,7 +48,12 @@ class EngineRepository private constructor(private val app: Context) : Engine {
     private val state = MutableStateFlow(Home())
     override val home: StateFlow<Home> = state.asStateFlow()
 
-    private class Command(val number: Long, val send: suspend (EngineClient) -> Unit)
+    private class Command(
+        val number: Long,
+        /** Means nothing once Python has gone, so is not worth waking it for. */
+        val droppable: Boolean,
+        val send: suspend (EngineClient) -> Unit,
+    )
 
     private class ReadInfo(val boot: String, val id: Any)
 
@@ -77,7 +83,15 @@ class EngineRepository private constructor(private val app: Context) : Engine {
             load()
             talk()
         }
-        scope.launch { EngineBus.endpoint.collect { wake.trySend(Unit) } }
+        scope.launch {
+            EngineBus.endpoint.collect { endpoint ->
+                // Python leaving as the app comes back: start it now, not after PATIENCE.
+                if (endpoint == null && (visible || synchronized(commands) { commands.any { !it.droppable } })) {
+                    ensureService()
+                }
+                wake.trySend(Unit)
+            }
+        }
         scope.launch { EngineBus.failing.collect { wake.trySend(Unit) } }
     }
 
@@ -94,7 +108,13 @@ class EngineRepository private constructor(private val app: Context) : Engine {
 
     override suspend fun read(url: String): ReadLink = withContext(Dispatchers.Default) {
         try {
-            connectWhenUp().use { client -> readOn(client, url) }
+            try {
+                connectWhenUp().use { client -> readOn(client, url) }
+            } catch (e: IOException) {
+                // Once more: Python may have been ending just as we asked.
+                Log.i(TAG, "lost the downloader while reading; trying again", e)
+                connectWhenUp().use { client -> readOn(client, url) }
+            }
         } catch (e: IOException) {
             throw EngineException("The downloader stopped while reading the link")
         } catch (e: JSONException) {
@@ -113,25 +133,38 @@ class EngineRepository private constructor(private val app: Context) : Engine {
 
     override fun download(link: ReadLink, choice: Choice) {
         // Now, from the tap, while Android still allows it.
-        ensureService(EngineService.ACTION_FOREGROUND, link.title.ifEmpty { "Download" })
+        val title = link.title.ifEmpty { "Download" }
+        ensureService(EngineService.ACTION_FOREGROUND, title)
+        // One per tap, so that Python can ignore a request it has already had.
+        val token = UUID.randomUUID().toString()
         enqueue { client ->
             val info = reads[link]
             if (info != null && info.boot == client.boot) {
-                client.call("choose", JSONObject().put("read", info.id).put("choice", encodeChoice(choice)))
+                client.call("choose", chooseParams(info, choice, token))
                 reads.remove(link)
             } else {
                 // Python has restarted since the link was read, and forgot it.
-                scope.launch { chooseAgain(link, choice) }
+                scope.launch { chooseAgain(link, choice, title, token) }
             }
         }
     }
 
-    private suspend fun chooseAgain(link: ReadLink, choice: Choice) {
+    private fun chooseParams(info: ReadInfo, choice: Choice, token: String) =
+        JSONObject().put("read", info.id).put("choice", encodeChoice(choice)).put("token", token)
+
+    private suspend fun chooseAgain(link: ReadLink, choice: Choice, title: String, token: String) {
+        // Reading takes longer than the service holds the foreground for one request.
+        val holding = scope.launch {
+            while (true) {
+                delay(HOLD_AGAIN)
+                ensureService(EngineService.ACTION_FOREGROUND, title)
+            }
+        }
         try {
             connectWhenUp().use { client ->
                 val again = readOn(client, link.url)
                 val info = reads.remove(again) ?: return
-                client.call("choose", JSONObject().put("read", info.id).put("choice", encodeChoice(choice)))
+                client.call("choose", chooseParams(info, choice, token))
             }
             wake.trySend(Unit)
         } catch (e: CancellationException) {
@@ -139,12 +172,14 @@ class EngineRepository private constructor(private val app: Context) : Engine {
         } catch (e: Exception) {
             Log.w(TAG, "could not queue the link again", e)
             say("Could not start that download. Try the link again.", isError = true)
+        } finally {
+            holding.cancel()
         }
     }
 
     override fun forget(link: ReadLink) {
         val info = reads.remove(link) ?: return
-        enqueue { client ->
+        enqueue(droppable = true) { client ->
             if (info.boot == client.boot) client.call("forget", JSONObject().put("read", info.id))
         }
     }
@@ -156,6 +191,9 @@ class EngineRepository private constructor(private val app: Context) : Engine {
 
     override fun resume(ids: Collection<String>) {
         val set = ids.toSet()
+        // As download() does: only now is Android sure to allow the foreground.
+        val name = state.value.downloads.firstOrNull { it.id in set }?.name.orEmpty()
+        ensureService(EngineService.ACTION_FOREGROUND, name.ifEmpty { "Download" })
         act("resume", JSONObject().put("ids", JSONArray(set.toList()))) { resumed(it, set) }
     }
 
@@ -216,8 +254,13 @@ class EngineRepository private constructor(private val app: Context) : Engine {
         state.update { it.copy(downloads = show(it.downloads)) }
     }
 
-    private fun enqueue(send: suspend (EngineClient) -> Unit) {
-        synchronized(commands) { commands.addLast(Command(asked.incrementAndGet(), send)) }
+    private fun enqueue(droppable: Boolean = false, send: suspend (EngineClient) -> Unit) {
+        synchronized(commands) {
+            // A droppable one changes nothing on screen and takes no number of its
+            // own, or dropping it would leave every snapshot looking stale.
+            val number = if (droppable) asked.get() else asked.incrementAndGet()
+            commands.addLast(Command(number, droppable, send))
+        }
         wake.trySend(Unit)
     }
 
@@ -269,7 +312,10 @@ class EngineRepository private constructor(private val app: Context) : Engine {
                     client.close()
                     client = null
                 }
-                val waiting = synchronized(commands) { commands.isNotEmpty() }
+                val waiting = synchronized(commands) {
+                    if (endpoint == null) commands.removeAll { it.droppable }
+                    commands.isNotEmpty()
+                }
                 if (client == null) {
                     lost()
                     if (!visible && !waiting) {
@@ -330,7 +376,8 @@ class EngineRepository private constructor(private val app: Context) : Engine {
         val snapshot = parseSnapshot(result)
         val notes = snapshot.notes.filter { it.number > after }
         notes.maxOfOrNull { it.number }?.let { after = it }
-        val message = notes.lastOrNull()?.let {
+        // An error must not be hidden by news that came after it.
+        val message = (notes.lastOrNull { it.level == "error" } ?: notes.lastOrNull())?.let {
             Message(messageNumbers.incrementAndGet(), it.text, it.level == "error")
         }
         // Stale if anything has been asked for that Python had not had when this was asked.
@@ -387,6 +434,8 @@ class EngineRepository private constructor(private val app: Context) : Engine {
         // The first start unpacks Python, which takes a while on a slow phone.
         private const val START_TIMEOUT = 90_000L
         private const val SAVE_EVERY = 5_000L
+        // Inside the service's hold, so the foreground does not lapse between.
+        private const val HOLD_AGAIN = 10_000L
 
         @Volatile
         private var instance: EngineRepository? = null

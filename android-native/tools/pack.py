@@ -110,8 +110,11 @@ def main() -> None:
     libs = OUT / 'jniLibs' / options.abi
     libs.mkdir(parents=True)
     shutil.copy2(options.launcher, libs / 'libpythonbin.so')
+    # OpenSSL and SQLite are there twice: under a name of Python's own, which its modules load, and
+    # under the plain one, which nothing here does.
+    plain = {'libcrypto.so', 'libssl.so', 'libsqlite3.so', 'libpython3.so'}
     for library in (options.python / 'prefix' / 'lib').glob('*.so'):
-        if not library.is_symlink():
+        if not library.is_symlink() and library.name not in plain:
             shutil.copy2(library, libs / library.name)
     for name, packed in TOOLS.items():
         tool = options.tools / name
@@ -130,6 +133,13 @@ def main() -> None:
             subprocess.run([options.strip, '--strip-unneeded', str(library)], check=True)
     assets = OUT / 'assets'
     digest = write_zip(stage, assets / 'python.zip')
+    with zipfile.ZipFile(assets / 'python.zip') as packed:
+        sizes = {}
+        for entry in packed.infolist():
+            part = '/'.join(entry.filename.split('/')[:3])
+            sizes[part] = sizes.get(part, 0) + entry.compress_size
+        for part, size in sorted(sizes.items(), key=lambda pair: -pair[1])[:14]:
+            print(f'   {size / 1e6:6.1f} MB  of python.zip is {part}')
     (assets / 'python.version').write_text(digest)
     shutil.rmtree(stage)
     for path in sorted(p for p in OUT.rglob('*') if p.is_file()):

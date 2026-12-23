@@ -6,6 +6,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.IntentCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -24,36 +26,46 @@ fun linkIn(text: String): String? = LINK_IN_TEXT.find(text)?.value
 
 /**
  * What another app sent: a link, or the path of a copy of a torrent file - both
- * go to Engine.read. Null when there is nothing. The intent is emptied, so
- * coming back to the app does not bring the same link again. Call from
- * onCreate and onNewIntent.
+ * go to Engine.read. Null when the intent has nothing. The intent is emptied at
+ * once, so coming back to the app does not bring the same link again; what is
+ * returned gets the link, copying a file off the main thread if there is one.
+ * Call from onCreate and onNewIntent.
  */
-fun linkFrom(context: Context, intent: Intent?): String? {
+fun takeLink(context: Context, intent: Intent?): (suspend () -> String?)? {
     if (intent == null) return null
     // Reopened from the recent apps, Android hands the old intent over again.
     if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
     return try {
         val action = intent.action
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_VIEW) return null
-        val found = if (action == Intent.ACTION_VIEW) {
+        var text = ""
+        var file: Uri? = null
+        if (action == Intent.ACTION_VIEW) {
             val data = intent.data
-            if (data == null) null else when (data.scheme?.lowercase(Locale.ROOT)) {
-                null -> null
-                "content", "file" -> copyTorrent(context, data)
-                else -> data.toString()
+            when (data?.scheme?.lowercase(Locale.ROOT)) {
+                null -> Unit
+                "content", "file" -> file = data
+                else -> text = data.toString()
             }
         } else {
-            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-            val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            val sent = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
             // Some apps attach a preview picture beside the link: the link wins.
-            val link = if (intent.type == TORRENT) null else linkIn(text)
-            link ?: stream?.let { copyTorrent(context, it) } ?: text.trim()
+            val link = if (intent.type == TORRENT) null else linkIn(sent)
+            if (link == null) file = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            text = link ?: sent.trim()
         }
         intent.action = Intent.ACTION_MAIN
         intent.removeExtra(Intent.EXTRA_TEXT)
         intent.removeExtra(Intent.EXTRA_STREAM)
         intent.data = null
-        found?.takeIf { it.isNotEmpty() }
+
+        val handed = file
+        if (handed == null && text.isEmpty()) return null
+        val app = context.applicationContext
+        suspend {
+            val copy = handed?.let { withContext(Dispatchers.IO) { copyTorrent(app, it) } }
+            copy ?: text.ifEmpty { null }
+        }
     } catch (e: RuntimeException) {
         Log.w(TAG, "could not take what was sent", e)
         null
@@ -62,17 +74,18 @@ fun linkFrom(context: Context, intent: Intent?): String? {
 
 /** A readable address is not a path: copy it where the link reader can open it. */
 private fun copyTorrent(context: Context, uri: Uri): String? {
-    when (uri.scheme) {
-        "content" -> if (uri.authority == context.packageName + ".files") return null
-        // Another app must not have us read our own private files.
-        "file" -> {
-            val path = File(uri.path ?: return null).canonicalPath
-            if (path.startsWith(context.filesDir.canonicalFile.parentFile?.path + "/")) return null
-        }
-        else -> return null
-    }
     var copy: File? = null
     return try {
+        when (uri.scheme) {
+            // "a user part before the authority" reaches our own provider just the same.
+            "content" -> if (uri.authority?.substringAfterLast('@') == context.packageName + ".files") return null
+            // Another app must not have us read our own private files.
+            "file" -> {
+                val path = File(uri.path ?: return null).canonicalPath
+                if (path.startsWith(context.filesDir.canonicalFile.parentFile?.path + "/")) return null
+            }
+            else -> return null
+        }
         val folder = File(context.cacheDir, "received")
         folder.mkdirs()
         val target = File(folder, nameOf(context, uri))
