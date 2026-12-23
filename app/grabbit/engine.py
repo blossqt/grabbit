@@ -20,7 +20,7 @@ from .aria2rpc import Aria2Client, Aria2Error, Aria2Process
 from .paths import find_tool, logs_dir, torrents_dir
 from .tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
                     BUSY_STATES, CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, direct_options,
-                    note_file, note_out, note_reported, remove_empty_folders, task_paths)
+                    checkpoint_direct, note_file, note_out, note_reported, remove_empty_folders, task_paths)
 from .torrentmeta import parse_magnet, parse_torrent, select_file_spec
 from .util import (ipv6_available, path_inside, safe_filename, send_to_recycle_bin, site_name, sweep_clips,
                    unique_path)
@@ -259,6 +259,7 @@ class Engine(QObject):
         self._poll_timer.stop()
         self._save_timer.stop()
         self.release_jobs()
+        checkpoint_direct(self.store, self.client)
         self.store.save(force=True)
         self._executor.shutdown(wait=False)
         if self.process:
@@ -960,17 +961,21 @@ class Engine(QObject):
 
     def _resolve_file_path(self, task: Task):
         """Ask aria2 where the finished download actually landed."""
+        gid = task.gid
+
         def apply(files):
-            if note_reported(task, [f.get('path') for f in (files or [])]):
+            # Keep the result available to shutdown until the GUI has the name.
+            if task.gid == gid and note_reported(task, [f.get('path') for f in (files or [])]):
                 self.store.mark_dirty()
                 self.tasks_updated.emit([task.id])
+            self._forget(gid)
 
-        def work(gid=task.gid):
-            # In this order: once aria2 has forgotten a download, it can't say where the file is.
+        def work():
             try:
                 files = self.client.call('aria2.getFiles', gid) or []
-            finally:
+            except Aria2Error:
                 self._forget(gid)
+                raise
             self._deferred_result.emit(apply, files)
 
         self._submit(work)
