@@ -15,7 +15,6 @@ from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
-from kivy.uix.scrollview import ScrollView
 
 from grabbit.tasks import KIND_MEDIA, State
 from grabbit.torrentmeta import peer_client
@@ -24,6 +23,7 @@ from grabbit.util import human_eta, human_size, human_speed, human_time
 from ..files import finished, finished_files
 from . import theme
 from .motion import CHANGE, Entrance, fade_in, ripple
+from .scrolling import TouchScroll
 from .widgets import Card, Handle, IconButton, Tabs
 
 TABS = ['General', 'Files', 'Peers', 'Trackers', 'Log']
@@ -147,7 +147,7 @@ class DetailsSheet(Entrance, ModalView):
         self.tab_chips = self.tabs.buttons
         frame.add_widget(self.tabs)
 
-        self.scroll = ScrollView()
+        self.scroll = TouchScroll()
         self.rows = Rows()
         self.scroll.add_widget(self.rows)
         frame.add_widget(self.scroll)

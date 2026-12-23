@@ -14,7 +14,6 @@ from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
-from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
 
 from grabbit import APP_VERSION
@@ -22,6 +21,7 @@ from grabbit import APP_VERSION
 from . import theme
 from .choose import OptionRow
 from .motion import Entrance, ripple
+from .scrolling import TouchScroll
 from .widgets import Card, FlatButton, Toggle, top_bar
 
 AT_ONCE = [(count, str(count)) for count in range(1, 6)]
@@ -83,7 +83,7 @@ class SettingsPage(Entrance, ModalView):
         header, _ = top_bar('Settings', self.dismiss, height=dp(56))
         column.add_widget(header)
 
-        scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
+        scroll = TouchScroll(do_scroll_x=False, bar_width=dp(3))
         # Room on the right for the scroll bar, which is drawn over whatever
         # is there, so no choice has its edge under it.
         self.body = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(12),
