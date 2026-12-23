@@ -61,3 +61,10 @@ Python stops by itself after a minute with nothing to do and nobody asking.
 `LD_LIBRARY_PATH` (nativeLibraryDir). The app's Python code is `<files>/python/app/`:
 `native_main.py`, `native_host.py`, `grabbit/`, `grabbit_mobile/` (no Kivy parts), `packages/`
 (yt-dlp and the rest), `gallery-dl/`.
+
+## Downloading in pieces
+
+`python/relay.py` stands between aria2 and the web, on 127.0.0.1 inside the Python program. No connection to
+a server is asked for more than about 16 MB before a fresh one takes over, and one that crawls is replaced from
+the exact byte: some networks (ships') slow each connection down after some 20 MB. yt-dlp's own downloader asks
+for 10 MB at a time. Not in pieces: torrents, and servers that do not take ranges. The app sees none of this.

@@ -184,6 +184,18 @@ class Bridge:
         self.event('bye')
 
 
+_loading = threading.Lock()
+
+
+def load_media():
+    """yt-dlp, by one thread at a time. Its parts import each other in a circle, and two threads
+    starting at different ends of it (loading ahead, and the first link) fail with a deadlock."""
+    with _loading:
+        import yt_dlp    # noqa: F401
+        from grabbit import media
+        return media
+
+
 class NativeHost(host_mod.Host):
     """Host, with read links kept here and the app told "ready" down the pipe."""
 
@@ -200,6 +212,13 @@ class NativeHost(host_mod.Host):
         self._chosen = deque(maxlen=TOKENS_KEPT)      # tokens of the "choose"s done
         self._choosing = threading.Lock()
         self.aria2 = None                       # its process, once told to stop
+        pump = self.engine._pump_media
+
+        def pump_media():
+            if self.engine._media_queue:
+                load_media()
+            pump()
+        self.engine._pump_media = pump_media
 
     # ------------------------------------------------------------ running
     def start(self) -> bool:
@@ -250,6 +269,7 @@ class NativeHost(host_mod.Host):
         self.asked = self.clock()
         op = request.get('op')
         if op == 'read':
+            load_media()
             return self.read(str(request.get('url') or ''))
         if op == 'preview':
             return self.preview(str(request.get('read')), request.get('at'))

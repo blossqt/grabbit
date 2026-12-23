@@ -160,7 +160,9 @@ def listen(incoming: int, bridge, gone) -> None:
 def warm_up() -> None:
     """Load yt-dlp and its sites' patterns now, so the first link is not slow."""
     try:
-        from grabbit import analyze, media    # noqa: F401
+        from native_host import load_media
+        load_media()
+        from grabbit import analyze
         analyze.matching_extractor('https://example.invalid/')
     except Exception:
         log.exception('could not load yt-dlp ahead of time')
@@ -204,6 +206,13 @@ def run(incoming: int, outgoing: int) -> int:
     unpack_tools()
     bridge.net_known.wait(NET_WAIT)
 
+    relay = None
+    try:
+        import relay
+        relay.install()                 # aria2 and yt-dlp fetch in pieces (relay.py)
+    except Exception:
+        log.exception('the relay did not start: downloads go straight')
+
     host = None
     try:
         if not leaving.is_set():
@@ -224,6 +233,8 @@ def run(incoming: int, outgoing: int) -> int:
                 host.aria2.wait(ARIA2_WAIT)
             except Exception:
                 log.info('aria2 is still saving; it ends with this process')
+        if relay is not None:
+            relay.stop()
     return 0
 
 

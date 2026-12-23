@@ -64,7 +64,7 @@ internal fun TrialUpdates() {
     var message by remember { mutableStateOf("") }
     var run by remember { mutableStateOf<Long?>(null) }
     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Grabbit Native ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+        Text("New Grabbit ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
         if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodyMedium)
         val available = run
         if (available != null) {

@@ -21,6 +21,22 @@ env:
   GRADLE: 9.9.3
 
 jobs:
+  # The downloader's own checks, on the desktop: the phone's Python code, no phone needed.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [check_native.py, check_relay.py ship pause app, check_relay.py web tls, check_relay.py ytdlp speed]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.14' }
+      - run: sudo apt-get update -q && sudo apt-get install -yq aria2 ffmpeg
+      - run: pip install -q requests $(PYTHONPATH=android-native/tools python -c 'import pack; print(*pack.PACKAGES)')
+      - run: python android-native/python/${{ matrix.check }}
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120

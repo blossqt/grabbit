@@ -47,6 +47,16 @@ picture.save(out, 'JPEG', quality=62)
 print(f'@@SHOT {sys.argv[1]} {base64.b64encode(out.getvalue()).decode()}')
 PY
 }
+# Until some text is on screen and on its own: waitfor <text> <seconds>
+waitfor() {
+  local until=$((SECONDS + $2))
+  while [ $SECONDS -lt $until ]; do
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+    adb shell cat /sdcard/ui.xml | grep -q "text=\"$1\"" && return 0
+    sleep 1
+  done
+  fail "\"$1\" never came on screen"; return 1
+}
 # Taps the middle of the first thing on screen with this text.
 tap() {
   timeout 15 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || {
@@ -122,11 +132,11 @@ adb shell appops set $APP MANAGE_EXTERNAL_STORAGE allow
 adb logcat -c
 adb shell am start -W -a android.intent.action.SEND -t text/plain \
   --es android.intent.extra.TEXT "'have a look http://10.0.2.2:8099/sample.bin'" -n $MAIN | grep TotalTime
-sleep 20
+waitfor sample.bin 90              # the first start unpacks Python, slowly here
 shot real-link
 tap Download
 # Allow for cold extraction of the download tools on the emulator.
-for _ in {1..30}; do
+for _ in {1..60}; do
   bytes=$(adb shell stat -c %s /sdcard/Download/Grabbit/sample.bin 2>/dev/null || true)
   if [ "$bytes" = "30000000" ]; then break; fi
   sleep 1
@@ -144,7 +154,7 @@ adb shell am force-stop $APP; sleep 2
 adb shell am start -W -n $MAIN | grep TotalTime
 sleep 1; shot real-reopened
 adb shell ps -A | grep -E 'python|aria2|grabbit'
-adb logcat -d | grep -iE 'grabbit|python|AndroidRuntime|FATAL' | tail -120
+adb logcat -d | grep -E 'GrabbitPython|GrabbitEngine|AndroidRuntime: [^S>]|FATAL' | cut -c1-200 | tail -60
 adb uninstall $APP
 
 say 'the screen tests'
