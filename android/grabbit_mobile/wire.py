@@ -30,7 +30,7 @@ from . import paths
 # yt-dlp's whole reading of a video, the headers and mirrors a file is
 # fetched with, and the log - which the details sheet asks for by itself
 # (fetch_log) while it shows it.
-HEAVY = frozenset({'media', 'log', 'headers', 'mirrors'})
+HEAVY = frozenset({'media', 'log', 'headers', 'mirrors', 'not_own', 'renamed'})
 # What the window does read from a download's media details.
 LIGHT_MEDIA = ('quality', 'container', 'frame_at', 'frame_format')
 TASK_FIELDS = tuple(f.name for f in dataclasses.fields(Task) if f.name not in HEAVY)

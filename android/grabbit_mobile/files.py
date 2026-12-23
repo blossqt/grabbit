@@ -10,8 +10,9 @@ anyone asked for.
 
 import os
 
-from grabbit.tasks import State
+from grabbit.tasks import State, shown_path
 from grabbit.torrentmeta import parse_torrent
+from grabbit.util import path_inside
 
 
 def finished(task) -> bool:
@@ -28,9 +29,7 @@ def finished_files(task) -> list:
         found = [path for path in _torrent_files(task) if os.path.isfile(path)]
         if found:
             return found
-    target = task.file_path
-    if not target and task.save_dir and (task.out or (task.is_torrent and task.name)):
-        target = os.path.join(task.save_dir, task.out or task.name)
+    target = shown_path(task) if task.file_path or task.out or task.is_torrent else ''
     if target and os.path.isdir(target):
         return _inside(target)
     return [target] if target and os.path.isfile(target) else []
@@ -43,9 +42,10 @@ def _torrent_files(task) -> list:
     except (OSError, ValueError):
         return []
     wanted = _chosen(task.select_files)
-    base = task.save_dir if info.is_single_file else os.path.join(task.save_dir, info.name)
-    return [os.path.join(base, *entry.path.split('/')) for entry in info.files
-            if wanted is None or entry.index in wanted]
+    base = task.save_dir if info.is_single_file else path_inside(task.save_dir, info.name)
+    found = [path_inside(base, entry.path) for entry in info.files
+             if wanted is None or entry.index in wanted]
+    return [path for path in found if path]
 
 
 def _chosen(spec: str):

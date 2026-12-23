@@ -105,6 +105,24 @@ class AddAgain(unittest.TestCase):
             self.assertEqual(hashlib.sha256(f.read()).digest(), hashlib.sha256(DATA[path]).digest())
         self.assertEqual(os.listdir(self.folder), [os.path.basename(task.file_path)])
 
+    def test_restart_before_first_poll_keeps_the_renamed_file(self):
+        folder = Path(self.folder)
+        older = folder / 'file.bin'
+        older.write_bytes(b'keep this file')
+        self.engine._poll_timer.stop()
+        task = self.engine.add_direct(self.base + '/a/file.bin')
+        self.assertTrue(wait(lambda: (folder / 'file.1.bin.aria2').exists()))
+        self.engine.shutdown(wait_for_aria2=True)
+        restarted = engine.Engine(self.engine.settings)
+        self.addCleanup(restarted.shutdown, True)
+        self.assertTrue(restarted.start())
+        resumed = restarted.store.get(task.id)
+        self.assertTrue(wait(lambda: resumed.state in (State.COMPLETED, State.ERROR)))
+        self.assertEqual(resumed.state, State.COMPLETED, resumed.error)
+        self.assertEqual(older.read_bytes(), b'keep this file')
+        self.assertEqual((folder / 'file.1.bin').read_bytes(), DATA['/a/file.bin'])
+        self.assertCountEqual(os.listdir(folder), ['file.bin', 'file.1.bin'])
+
     def test_the_same_link(self):
         for pause in (0, 0.3, 0.6, 1.5):
             with self.subTest(pause=pause):
