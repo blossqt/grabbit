@@ -282,6 +282,22 @@ def shown_path(task: Task) -> str:
     return path_inside(task.save_dir, task.file_path or task.out or task.name)
 
 
+def direct_options(task: Task) -> dict:
+    """aria2's options for where a plain download goes, and whether it goes on from a file there.
+
+    A new one never does: a file of its name is somebody else's, and with "continue" aria2 would
+    write over it or call it finished. Without it aria2 picks another name. (With its control file
+    beside it, a download goes on either way.)
+    """
+    out = task.out
+    if task.file_path and path_inside(task.save_dir, task.file_path):
+        out = os.path.basename(task.file_path)          # the name aria2 gave it the last time
+    options = {'dir': task.save_dir, 'continue': 'true' if task.done or task.file_path else 'false'}
+    if out:
+        options['out'] = './' + out
+    return options
+
+
 def note_reported(task: Task, reported: list) -> bool:
     """Keep aria2's word for where a download's files are: ask before it forgets the download,
     once it has finished or failed. True if that was taken."""

@@ -21,8 +21,8 @@ from grabbit import analyze as analyze_mod
 from grabbit import ondisk
 from grabbit.aria2rpc import Aria2Error, Aria2Process
 from grabbit.tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
-                           CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, note_reported,
-                           remove_empty_folders, task_paths)
+                           CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, direct_options,
+                           note_file, note_reported, remove_empty_folders, task_paths)
 from grabbit.torrentmeta import parse_torrent, select_file_spec
 from grabbit.util import human_size, ipv6_available, path_inside, safe_filename, sweep_clips
 
@@ -491,13 +491,11 @@ class MobileEngine:
 
     def _add_uri(self, task: Task, paused: bool = False):
         paused = self._hold_new(task, paused)
-        options = {'dir': task.save_dir, 'gid': self._gid(task), 'continue': 'true'}
+        options = {**direct_options(task), 'gid': self._gid(task)}
         connections = task.media.get('connections')
         if connections:
             # Asked to slow down once already (THROTTLED_SIGNS).
             options['max-connection-per-server'] = options['split'] = str(connections)
-        if task.out:
-            options['out'] = './' + task.out
         if task.headers:
             options['header'] = list(task.headers)
         if task.checksum:

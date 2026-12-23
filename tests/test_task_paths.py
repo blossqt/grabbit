@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'android'))
 
 from grabbit import ondisk, paths  # noqa: E402
 from grabbit.tasks import (KIND_HTTP, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT, State, Task,  # noqa: E402
-                           TaskStore, note_reported, remove_empty_folders, shown_path, task_paths)
+                           TaskStore, direct_options, note_reported, remove_empty_folders, shown_path,
+                           task_paths)
 from grabbit.torrentmeta import parse_torrent  # noqa: E402
 from grabbit.util import path_inside  # noqa: E402
 
@@ -483,8 +484,16 @@ class EngineTests(Folders):
         self.assertTrue(os.path.exists(file))
         removed = []
         with mock.patch('os.remove', removed.append), mock.patch('os.path.exists', lambda path: True):
-            engine._delete('/a-file-in-the-root', '/')
+            engine._delete(os.path.abspath('/a-file-in-the-root'), os.path.abspath('/'))
         self.assertEqual(removed, [os.path.abspath('/a-file-in-the-root')])
+
+    def test_a_new_download_never_goes_on_from_a_file_there(self):
+        task = Task(kind=KIND_HTTP, save_dir=self.saves, out='x.zip')
+        self.assertEqual(direct_options(task), {'dir': self.saves, 'continue': 'false', 'out': './x.zip'})
+        task.done = 10
+        self.assertEqual(direct_options(task)['continue'], 'true')
+        task.file_path = os.path.join(self.saves, 'x.1.zip')
+        self.assertEqual(direct_options(task)['out'], './x.1.zip')
 
     def test_the_phone_lists_only_inside(self):
         from grabbit_mobile.files import finished_files

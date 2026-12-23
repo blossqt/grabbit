@@ -19,8 +19,8 @@ from . import ondisk
 from .aria2rpc import Aria2Client, Aria2Error, Aria2Process
 from .paths import find_tool, logs_dir, torrents_dir
 from .tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
-                    BUSY_STATES, CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, note_reported,
-                    remove_empty_folders, task_paths)
+                    BUSY_STATES, CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, direct_options,
+                    note_file, note_reported, remove_empty_folders, task_paths)
 from .torrentmeta import parse_magnet, parse_torrent, select_file_spec
 from .util import (ipv6_available, path_inside, safe_filename, send_to_recycle_bin, site_name, sweep_clips,
                    unique_path)
@@ -349,13 +349,7 @@ class Engine(QObject):
     def _add_uri_task(self, task: Task, paused: bool = False):
         if self._wait_for_clearing(task, functools.partial(self._add_uri_task, task)):
             return
-        options = {
-            'dir': task.save_dir,
-            'gid': _gid_for(task),
-            'continue': 'true',
-        }
-        if task.out:
-            options['out'] = './' + task.out
+        options = {**direct_options(task), 'gid': _gid_for(task)}
         if task.headers:
             options['header'] = list(task.headers)
         if task.checksum:
