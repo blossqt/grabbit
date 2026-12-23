@@ -75,6 +75,7 @@ if found:
 }
 
 adb shell settings put system screen_off_timeout 1800000
+adb shell settings put global hide_error_dialogs 1     # the emulator's own home screen stalls
 # Keep the same logical viewport with fewer pixels for software rendering.
 adb shell wm size 720x1560
 adb shell wm density 240
@@ -98,15 +99,18 @@ scroll() {
 }
 state() { adb shell dumpsys package dexopt | grep -A4 "\[$APP\]" | grep -oE 'status=[a-z-]+|\[status[^]]*\]' | head -1; }
 
-if [ "$2" = quick ]; then
+if [ "${2:-}" = quick ]; then
   say 'quick: does it install, open and scroll, and is it compiled when asked'
   adb install "$(apk demo)" || fail 'the demo build does not install'; state
   for page in settings home; do scroll 'just installed' $page; done
   adb shell appops set $APP REQUEST_INSTALL_PACKAGES allow
   adb shell am force-stop $APP; adb shell am start -W -n $MAIN --ez demo true --es screen settings
   sleep 12; shot speed; tap 'Speed up now'; sleep 12; shot asked
-  tap Update || tap UPDATE || tap Install; sleep 25; state; adb logcat -d | grep -E 'GrabbitPrepare|PackageInstaller|artd|ArtService' | tail -15
+  tap Update; sleep 25; shot updated; adb logcat -d | grep -E 'GrabbitPrepare|PackageInstallerSession' | tail -8
+  state | tee now; grep -q speed-profile now || fail 'it is not compiled after asking'
   for page in settings home; do scroll 'after speeding up' $page; done
+  adb shell cmd package compile -m speed-profile -f $APP > /dev/null; state
+  for page in settings home; do scroll 'compiled by hand' $page; done
   shot after
   adb logcat -d -b crash | tail -40
   [ $failed = 0 ] && echo 'QUICK CHECK PASSED'; exit $failed
