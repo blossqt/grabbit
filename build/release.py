@@ -29,8 +29,9 @@ What it does:
   5. Reads the APK's signature and refuses it unless it was signed with the
      release key, whose fingerprint build\android\signing-sha256.txt pins. An
      APK signed with anything else would install on no phone that has Grabbit.
-  6. Writes a .sha256 beside each file, shows what it is about to publish,
-     asks, and creates the release: tag vX.Y.Z on this commit, both files and
+  6. Writes a .sha256 beside each file and lists the zip's files, signed for in
+     latest.json (Hanami then downloads only those that changed), shows what it
+     is about to publish, asks, and creates the release: tag vX.Y.Z on this commit, both files and
      their checksums.
 
 The Android key is ~\.grabbit\android\release.keystore (make_signing_key.py).
@@ -243,11 +244,39 @@ def make_update_key() -> int:
     return 0
 
 
+# The same as Hanami's build/release.py's
+def list_files(archive: Path) -> Path:
+    """What is in the zip, and where: each file's name in the install, size and SHA-256, and where
+    its packed bytes begin in the zip and how many they are. Hanami (its parts.py) fetches those of the
+    files that changed, and copies the rest from the version already installed."""
+    files = []
+    with zipfile.ZipFile(archive) as zf, archive.open('rb') as raw:
+        for entry in zf.infolist():
+            if entry.is_dir():
+                continue
+            raw.seek(entry.header_offset)
+            header = raw.read(30)
+            start = entry.header_offset + 30 + int.from_bytes(header[26:28], 'little') \
+                + int.from_bytes(header[28:30], 'little')
+            files.append({'name': entry.filename.split('/', 1)[1], 'size': entry.file_size,
+                          'sha256': hashlib.sha256(zf.read(entry)).hexdigest(), 'at': start,
+                          'packed': entry.compress_size, 'deflated': entry.compress_type == zipfile.ZIP_DEFLATED})
+    path = archive.with_name(archive.name + '.files.json')
+    path.write_text(json.dumps({'schema': updates.SCHEMA, 'files': files}, separators=(',', ':')) + '\n',
+                    encoding='utf-8', newline='\n')
+    return path
+
+
 def sign_release(version: str, notes: str, archive: Path, apk: Path, secret: str, apk_version: str) -> list:
     """Write latest.json and its signature, and prove the apps will believe them."""
+    listing = list_files(archive)
     published = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     manifest = updates.build_manifest(version, notes=notes, published_at=published,
                                       desktop=archive, android=apk, android_version=apk_version)
+    # Hanami's alone, so added here: updates.py is in the phone app too, and a change to it is a new APK
+    body = json.loads(manifest)
+    body['desktop']['files'] = {'file': listing.name, 'size': listing.stat().st_size, 'sha256': sha256_of(listing)}
+    manifest = (json.dumps(body, indent=2) + '\n').encode('utf-8')
     signature = updates.sign_manifest(manifest, secret)
     try:
         release = updates.verify_and_parse(manifest, signature, key=recorded_public_key())
@@ -261,7 +290,7 @@ def sign_release(version: str, notes: str, archive: Path, apk: Path, secret: str
     manifest_path.write_bytes(manifest)
     signature_path.write_bytes(signature.encode('ascii') + b'\n')
     print(f'   {manifest_path.name} signed; the apps\' own check accepts it')
-    return [manifest_path, signature_path]
+    return [listing, manifest_path, signature_path]
 
 
 # -------------------------------------------------------------------- state
