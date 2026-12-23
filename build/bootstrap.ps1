@@ -6,7 +6,7 @@
 # stays small. Delete that folder any time; this script recreates it.
 #   msys64\      MSYS2 + MinGW-w64 GCC + aria2's libraries (compiles aria2c.exe)
 #   venv\        Python venv with PySide6, PyInstaller, yt-dlp
-#   components\  ffmpeg\ and deno\ binaries bundled into the app
+#   components\  ffmpeg\ (compiled by build_ffmpeg.sh), deno\ and gallery-dl\, bundled into the app
 # The script is idempotent: finished steps are skipped on re-run.
 
 param(
@@ -69,6 +69,37 @@ function Stop-MsysProcesses {
         Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
+# The FFmpeg in a folder is this repository's build when its BUILD.txt names the script's recipe; a
+# folder left from another recipe, or from before there was one, has to be replaced.
+function Test-FFmpeg($dir) {
+    $script = Join-Path $PSScriptRoot 'build_ffmpeg.sh'
+    $recipe = (Select-String -Path $script -Pattern '^recipe=(\d+)' | Select-Object -First 1).Matches[0].Groups[1].Value
+    $build = Join-Path $dir 'BUILD.txt'
+    if (-not (Test-Path (Join-Path $dir 'ffmpeg.exe')) -or -not (Test-Path $build)) { return $false }
+    return [bool]((Get-Content $build -TotalCount 1) -match "recipe $recipe$")
+}
+
+# Made beside the old one, which goes only once the new one is there.
+function Build-FFmpeg($bash, $dir) {
+    $new = "$dir.new"
+    $env:MSYSTEM = 'UCRT64'
+    $env:CHERE_INVOKING = '1'
+    $env:MSYS2_PATH_TYPE = 'minimal'
+    Write-Host "build   FFmpeg (about 12 minutes)"
+    & $bash -l (Join-Path $PSScriptRoot 'build_ffmpeg.sh') $new | Out-Host
+    if ($LASTEXITCODE -ne 0 -or -not (Test-FFmpeg $new)) { Fail 'the FFmpeg build failed' }
+    Set-FFmpeg $new $dir
+    Remove-Item -Recurse -Force $new
+}
+
+function Set-FFmpeg($from, $dir) {
+    if (Test-Path $dir) {
+        Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+        if (Test-Path $dir) { Fail "$dir is in use. Close what is using it and run this again." }
+    }
+    Copy-Item -Recurse $from $dir
+}
+
 # --------------------------------------------------------------------------- aria2 source
 # Not kept in git: it is upstream's code, fetched here so a fresh clone can
 # build the same engine. build_aria2.sh then applies build/patches/*.patch.
@@ -128,20 +159,13 @@ if ($Part -in 'all', 'python') {
 
 # --------------------------------------------------------------------------- ffmpeg + deno
 if ($Part -in 'all', 'components') {
-    $ffZip = Join-Path $Dl 'ffmpeg-master-latest-win64-gpl-shared.zip'
-    Get-File 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip' $ffZip
     $ffDir = Join-Path $Comp 'ffmpeg'
-    if (-not (Test-Path (Join-Path $ffDir 'ffmpeg.exe'))) {
-        $tmp = Join-Path $Dl 'ffmpeg-extract'
-        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force $tmp, $ffDir | Out-Null
-        & tar.exe -xf $ffZip -C $tmp
-        $exe = Get-ChildItem $tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-        if (-not $exe) { Fail 'ffmpeg.exe not found in archive' }
-        Get-ChildItem $exe.DirectoryName | Where-Object { $_.Name -ne 'ffplay.exe' } | Copy-Item -Destination $ffDir
-        $lic = Get-ChildItem $tmp -Recurse -Filter 'LICENSE*' | Select-Object -First 1
-        if ($lic) { Copy-Item $lic.FullName (Join-Path $ffDir 'LICENSE.txt') }
-        Remove-Item -Recurse -Force $tmp
+    if (Test-FFmpeg $ffDir) {
+        Write-Host "cached  $ffDir"
+    } else {
+        $bash = Join-Path $Msys 'usr\bin\bash.exe'
+        if (-not (Test-Path $bash)) { Fail 'MSYS2 is missing, and FFmpeg is compiled with it. Run build\bootstrap.ps1 -Part msys2 first.' }
+        Build-FFmpeg $bash $ffDir
     }
     # gallery-dl is run as a separate program, so the official standalone build
     # is used rather than the Python package (see app/grabbit/gallerydl.py).
