@@ -6,25 +6,38 @@ you actually do to a download are buttons: pause or carry on, share, details,
 remove. Holding one picks
 it out, as holding an item does in Android's own lists, and from then on a
 tap picks or drops a download rather than acting on it (main.py).
+
+The list itself (TaskList) makes rows only for what is on screen and a few
+either side, so a long history costs no more to draw than a short one.
 """
 
 import time
 
+from kivy.animation import Animation
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
+from kivy.uix.label import Label
+from kivy.uix.widget import Widget
 
 from grabbit.tasks import State
 from grabbit.util import human_eta, human_size, human_speed
 
 from ..files import finished
 from . import theme
-from .motion import Ripple
-from .widgets import Card, IconButton, KindGlyph, ProgressTrack
+from .motion import Ripple, blend, fade_in, CHANGE
+from .widgets import Card, FlatButton, IconButton, KindGlyph, ProgressTrack
 
 ROW_HEIGHT = dp(96)
+ROW_SPACING = dp(8)
+# From the top of one row to the top of the next.
+STEP = ROW_HEIGHT + ROW_SPACING
+# Rows kept made above and below the screen, so a fling finds them there.
+NEARBY = 4
+# Rows no longer needed that are kept to be given another download.
+SPARES = 6
 
 # A long press, as Android times one: how long a finger rests, and how far it
 # may wander meanwhile.
@@ -93,6 +106,7 @@ class TaskRow(Card):
         self._fill = FILL
         self._on_hold, self._on_choose = on_hold, on_choose
         self._hold = None           # (touch, timer) while a long press is waited for
+        self._shown = None          # what show() last drew, so as to draw only changes
         # The whole card ripples under a finger, as a row of Android's own
         # lists does - but for its buttons, which ripple by themselves.
         self.ripple = Ripple(self, radius=dp(theme.MEDIUM), color=theme.ON_SURFACE)
@@ -144,19 +158,29 @@ class TaskRow(Card):
     def show(self, task, selected: bool = False, choosing=None):
         """selected: the graph's download. choosing: None as usual, or - while
         downloads are being picked out - whether this one is."""
+        whole = finished(task)
+        line = detail_line(task)
+        kind = toggle_kind(task)
+        name = task.name or task.source
+        # Asked every second for every row on screen: nothing is touched
+        # unless something it shows has changed.
+        shown = (task.id, name, task.state, task.progress, line, kind, whole, task.kind,
+                 str((task.media or {}).get('quality', '')), selected, choosing)
+        if shown == self._shown:
+            return
+        self._shown = shown
         same = task.id == self.task_id
         self.task_id = task.id
-        self.finished = finished(task)
+        self.finished = whole
         self.complete = task.state == State.COMPLETED
         self.choosing = choosing
         if choosing is None:
             self.glyph.show(task)
         else:
             self.glyph.show_choice(choosing)
-        self.title.text = task.name or task.source
+        self.title.text = name
         self.bar.show(task.progress, theme.state_color(task.state), glide=same)
-        self.detail.text = detail_line(task)
-        kind = toggle_kind(task)
+        self.detail.text = line
         if kind != self.toggle_button.kind:
             self.toggle_button.kind = kind
             self.toggle_button._redraw()
@@ -167,6 +191,27 @@ class TaskRow(Card):
             self._fill = fill
             self.set_fill(fill)
         self._arrange()
+
+    def in_use(self) -> bool:
+        """A finger is on it, so it cannot be given to another download yet."""
+        if self._pressing is not None and self._pressing.time_end == -1:
+            return True
+        return any(button.state == 'down' for button in
+                   (self.title, self.detail, self.toggle_button, self.share_button,
+                    self.details_button, self.remove_button))
+
+    def reset(self):
+        """Forget the download it showed, once off the list, ready for another."""
+        if self._hold is not None:
+            self._hold[1].cancel()
+            self._hold = None
+        self._pressing = None
+        self.ripple.release()
+        Animation.cancel_all(self, 'opacity')
+        self.opacity = 1
+        self.task_id, self._shown = '', None
+        self._fill = FILL
+        blend(self._fill_color, FILL, widget=self)      # off screen: at once
 
     def _arrange(self):
         """The buttons this download has now: none while picking; pause or
@@ -248,3 +293,183 @@ class TaskRow(Card):
 
         self._hold = (touch, Clock.schedule_once(
             held, max(0.0, HOLD - (time.time() - touch.time_start))))
+
+
+class TaskList(Widget):
+    """The list of downloads, however long, with rows made only for those on
+    screen and a few either side; the rest are only room in its height. A row
+    that scrolls well away is given to the next download that needs one.
+
+    order is every download listed, top first - what picking and Select all act
+    on - and rows those that have a row just now, by id. make() makes a row;
+    show(row, id) brings one up to date, and answers False for a download that
+    has gone.
+    """
+
+    def __init__(self, scroll, make, show, **kwargs):
+        super().__init__(size_hint_y=None, height=0, **kwargs)
+        self.scroll, self._make, self._show = scroll, make, show
+        self.order = []
+        self.rows = {}
+        self._places = {}           # id -> how far down the list
+        self._spare = []
+        self._built = (0, 0)        # the places rows were last made for
+        self._new = set()           # downloads just added, to fade in
+        self._changing = False
+        self.bind(pos=self._place, size=self._place)
+        scroll.bind(scroll_y=self._look, height=self._look)
+
+    def set_order(self, ids, new=()):
+        """The list is now these. What was at the top of the screen stays
+        there - unless that was the top of the list, where what is new belongs.
+        new: the ones that were not downloads a moment ago."""
+        ids = list(ids)
+        self._new.update(new)
+        if ids == self.order:
+            self.update()
+            return
+        offset = self._offset()
+        places = {task_id: place for place, task_id in enumerate(ids)}
+        if offset >= 1:
+            first = int(offset // STEP)
+            # The first on screen that is still listed, or else the nearest above.
+            for place in [*range(first, len(self.order)), *range(min(first, len(self.order)) - 1, -1, -1)]:
+                if self.order[place] in places:
+                    offset += (places[self.order[place]] - place) * STEP
+                    break
+        self.order, self._places = ids, places
+        height = max(0, len(ids) * STEP - ROW_SPACING)
+        self._changing = True
+        self._go(offset, height)
+        self._changing = False
+        self._sync(force=True)
+        self.update()
+
+    def to_top(self):
+        self._go(0, self.height)
+
+    def update(self):
+        """Bring the rows there are up to date."""
+        for task_id, row in self.rows.items():
+            self._show(row, task_id)
+
+    def _offset(self) -> float:
+        """How far the top of the screen is below the top of the list."""
+        room = self.height - self.scroll.height
+        return room * (1 - min(1.0, max(0.0, self.scroll.scroll_y))) if room > 0 else 0.0
+
+    def _go(self, offset, height):
+        """The list this tall, seen from this far down."""
+        room = height - self.scroll.height
+        scroll_y = 1 - min(max(offset, 0), room) / room if room > 0 else 1.0
+        self.scroll.scroll_y = scroll_y
+        self.height = height
+        # A list still flung keeps its own note of where it is.
+        effect = self.scroll.effect_y
+        if effect is not None and room > 0:
+            effect.value = effect.max * scroll_y
+
+    def _look(self, *_):
+        if not self._changing:
+            self._sync()
+
+    def _sync(self, force=False):
+        """Make rows for what is on screen and near it, and let the rest go."""
+        count = len(self.order)
+        offset = self._offset()
+        first = max(0, int(offset // STEP))
+        last = min(count, int((offset + self.scroll.height) // STEP) + 1)
+        low, high = self._built
+        if not force and low <= max(0, first - 1) and min(count, last + 1) <= high:
+            return
+        low, high = max(0, first - NEARBY), min(count, last + NEARBY)
+        self._built = (low, high)
+        wanted = self.order[low:high]
+        keep = set(wanted)
+        for task_id, row in list(self.rows.items()):
+            if task_id not in self._places or (task_id not in keep and not row.in_use()):
+                self._retire(task_id)
+        for task_id in wanted:
+            if task_id in self.rows:
+                continue
+            row = self._spare.pop() if self._spare else self._make()
+            # Filled in before it is on screen, so its colour does not fade over.
+            if self._show(row, task_id) is False:
+                self._spare.append(row)
+                continue
+            self.rows[task_id] = row
+            self.add_widget(row)
+            if task_id in self._new:
+                fade_in(row, CHANGE)
+        self._new.difference_update(wanted)
+        self._place()
+
+    def _retire(self, task_id):
+        row = self.rows.pop(task_id)
+        self.remove_widget(row)
+        row.reset()
+        if len(self._spare) < SPARES:
+            self._spare.append(row)
+
+    def _place(self, *_):
+        for task_id, row in self.rows.items():
+            place = self._places.get(task_id)
+            if place is not None:
+                row.width = self.width
+                row.pos = (self.x, self.top - ROW_HEIGHT - place * STEP)
+
+
+class ListNotice(BoxLayout):
+    """What stands where the list would, when there is nothing to list: what
+    is so, what to do about it, and a button where one helps."""
+
+    def __init__(self, **kwargs):
+        super().__init__(orientation='vertical', spacing=dp(8),
+                         padding=[dp(24), dp(32), dp(24), 0], **kwargs)
+        self.title = self._line(theme.ON_SURFACE, theme.TITLE_MEDIUM)
+        self.note = self._line(theme.ON_SURFACE_VARIANT, theme.BODY_MEDIUM)
+        self.button = FlatButton(style='tonal', size_hint_x=None, height=dp(48),
+                                 pos_hint={'center_x': 0.5})
+        self.button.bind(on_release=lambda *_: self._action and self._action())
+        self._action = None
+        self._said = None
+        self.add_widget(self.title)
+        self.add_widget(self.note)
+        self.add_widget(Widget())           # keeps them at the top
+
+    @staticmethod
+    def _line(color, size):
+        label = Label(color=color, font_size=size, halign='center', valign='top',
+                      size_hint_y=None, height=0)
+        label.bind(width=lambda widget, width: setattr(widget, 'text_size', (width, None)),
+                   texture_size=lambda widget, value: setattr(widget, 'height',
+                                                              value[1] if widget.text else 0))
+        return label
+
+    def say(self, title, note='', button='', action=None):
+        if (title, note, button) == self._said:
+            return
+        self._said = (title, note, button)
+        self.title.text, self.note.text = title, note
+        self._action = action
+        if self.button.parent is not None:
+            self.remove_widget(self.button)
+        if button:
+            self.button.text = button            # as wide as its words
+            self.add_widget(self.button, index=1)       # above the filler
+
+
+class TroubleBanner(Card):
+    """The downloader is in trouble: what it says, and Retry."""
+
+    def __init__(self, on_retry, **kwargs):
+        super().__init__(size_hint_y=None, height=dp(72), spacing=dp(8), radius=theme.MEDIUM,
+                         fill=theme.ERROR_CONTAINER, border=theme.TRANSPARENT,
+                         padding=[dp(16), dp(8), dp(8), dp(8)], **kwargs)
+        self.label = Label(color=theme.ON_ERROR_CONTAINER, font_size=theme.BODY_MEDIUM,
+                           halign='left', valign='middle')
+        self.label.bind(size=lambda widget, value: setattr(widget, 'text_size', value))
+        self.retry = FlatButton(text='Retry', style='tonal', size_hint_x=None, height=dp(48))
+        self.retry.bind(on_release=lambda *_: on_retry())
+        self.add_widget(self.label)
+        self.add_widget(self.retry)
