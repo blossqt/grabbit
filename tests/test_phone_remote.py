@@ -15,10 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'android'), str(ROOT / 'app')]
 
 from grabbit import analyze as analyze_mod  # noqa: E402
-from grabbit import paths as desktop_paths  # noqa: E402
+from grabbit import paths as grabbit_paths  # noqa: E402
 from grabbit.settings import Settings  # noqa: E402
 from grabbit.tasks import State, Task  # noqa: E402
 from grabbit_mobile import host as host_mod  # noqa: E402
+from grabbit_mobile import paths as phone_paths  # noqa: E402
 from grabbit_mobile import remote, wire  # noqa: E402
 
 
@@ -38,7 +39,7 @@ class RemoteTests(unittest.TestCase):
         env = mock.patch.dict(os.environ, {'ANDROID_PRIVATE': temp.name})
         env.start()
         self.addCleanup(env.stop)
-        desktop_paths.set_data_dir(os.path.join(temp.name, 'grabbit'))
+        grabbit_paths.set_data_dir(os.path.join(temp.name, 'grabbit'))
         self.messages, self.hosts = [], []
         self.fault = None       # fault(host, request, answer) -> the result
 
@@ -285,6 +286,165 @@ class RemoteTests(unittest.TestCase):
         self.drop(old)
         self.assertTrue(wait(lambda: new.added))
         self.assertEqual((len(old.added), len(new.added)), (0, 1))
+
+    def test_a_download_asked_for_just_before_closing_is_sent(self):
+        host = self.host()
+        engine = self.window()
+        self.assertTrue(wait(lambda: engine.store.get('one')))
+
+        def fault(host, request, answer):
+            if request['op'] in ('ping', 'add'):
+                time.sleep(0.3)
+            return answer(request)
+
+        self.fault = fault
+        engine.add_analysis(self.link())
+        time.sleep(0.02)
+        began = time.monotonic()
+        engine.shutdown()
+        self.assertLess(time.monotonic() - began, 1.5)
+        engine._thread.join(5)
+        self.assertEqual(len(host.added), 1)
+        self.assertFalse((phone_paths.data_dir() / 'unsent.json').exists())
+
+    def test_a_download_that_could_not_be_sent_is_sent_at_the_next_start(self):
+        with mock.patch.object(remote, 'CLOSING', 0.3, create=True):
+            first = self.window()
+            first.add_analysis(self.link())
+            first.shutdown()
+            first._thread.join(5)
+        host = self.host()
+        second = self.window()
+        self.assertTrue(wait(lambda: host.added, 4))
+        self.assertTrue(wait(lambda: not (phone_paths.data_dir() / 'unsent.json').exists()))
+        second.shutdown()
+        second._thread.join(5)
+        self.window()
+        time.sleep(0.3)
+        self.assertEqual(len(host.added), 1)
+
+    def test_a_download_sent_but_unconfirmed_at_closing_is_not_sent_to_another(self):
+        old = self.host()
+        first = self.window()
+        self.assertTrue(wait(lambda: first.store.get('one')))
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def fault(host, request, answer):
+            result = answer(request)
+            if request['op'] == 'add' and host is old:
+                release.wait(10)
+            return result
+
+        self.fault = fault
+        with mock.patch.object(remote, 'CLOSING', 0.3, create=True):
+            first.add_analysis(self.link())
+            self.assertTrue(wait(lambda: old.added))
+            first.shutdown()
+            first._thread.join(5)
+        self.end(old)
+        new = self.host()
+        self.window()
+        self.assertTrue(wait(lambda: self.messages, 4))
+        self.assertEqual((len(new.added), self.messages),
+                         (0, [('warning', remote.UNCONFIRMED)]))
+
+    def test_a_stopping_downloader_changes_nothing(self):
+        host = host_mod.Host(Settings())
+        saving, save = threading.Event(), threading.Event()
+        done = []
+        host.engine.pause = host.engine.resume = lambda ids: done.append('change')
+        host.engine.remove = lambda ids, delete_files=False: done.append('change')
+        host.engine.apply_settings = lambda settings: done.append('change')
+
+        def shutdown():
+            saving.set()
+            save.wait(5)
+
+        host.engine.shutdown = shutdown
+        stopper = threading.Thread(target=host.stop)
+        stopper.start()
+        self.assertTrue(saving.wait(5))
+        refused = []
+
+        def ask(op):
+            try:
+                host.answer({'op': op, 'ids': ['one']})
+            except Exception:
+                refused.append(op)
+
+        ops = ('pause', 'resume', 'remove', 'settings')
+        askers = [threading.Thread(target=ask, args=(op,)) for op in ops]
+        for thread in askers:
+            thread.start()
+        time.sleep(0.2)
+        save.set()
+        for thread in askers + [stopper]:
+            thread.join(5)
+        self.assertEqual((done, sorted(refused)), ([], sorted(ops)))
+
+    def test_a_slow_start_and_a_long_removal_are_not_failures(self):
+        with mock.patch.object(remote, 'SILENT', 0.6, create=True):
+            engine = self.window()
+            time.sleep(1.2)
+            self.assertEqual(engine.failing, '')
+            self.host()
+            self.assertTrue(wait(lambda: engine.store.get('one')))
+            seen = []
+            engine.on_change = lambda: seen.append(engine.failing)
+
+            def fault(host, request, answer):
+                if request['op'] == 'remove':
+                    time.sleep(1.5)
+                return answer(request)
+
+            self.fault = fault
+            engine.remove(['one'])
+            time.sleep(2.0)
+        self.assertEqual(set(seen), {''})
+
+    def test_the_details_sheet_asks_for_no_extra_snapshots(self):
+        asked = []
+
+        def fault(host, request, answer):
+            asked.append(request['op'])
+            return answer(request)
+
+        self.fault = fault
+        self.host()
+        engine = self.window()
+        self.assertTrue(wait(lambda: engine.store.get('one')))
+        time.sleep(0.2)
+        del asked[:]
+        for _ in range(3):
+            engine.fetch_log(engine.store.get('one'), lambda lines: None)
+            time.sleep(0.8)
+        self.assertLessEqual(asked.count('snapshot'), 4)
+
+    def test_an_add_given_up_on_does_not_say_to_try_again(self):
+        host = self.host()
+        engine = self.window()
+        self.assertTrue(wait(lambda: engine.store.get('one')))
+        self.lose_the_reply([1, 1, 1])
+        engine.add_analysis(self.link())
+        self.assertTrue(wait(lambda: self.messages))
+        self.assertEqual(self.messages, [('warning', remote.UNCONFIRMED)])
+        self.assertEqual(len(host.added), 1)
+
+    def test_after_a_lost_line_the_downloader_is_started_twice_then_left(self):
+        host = self.host()
+        begun = []
+        controls = mock.Mock()
+        controls.begin = lambda context: begun.append(time.monotonic())
+        with mock.patch.object(remote, 'RELAUNCH', 0.4, create=True):
+            engine = self.window(controls=controls)
+            self.assertTrue(wait(lambda: engine.store.get('one')))
+            del begun[:]
+            engine._launched = 0.0
+            wire.address_file().unlink()
+            self.end(host)
+            time.sleep(1.5)
+        self.assertEqual(len(begun), 2)
 
     def test_closing_does_not_wait_for_a_silent_downloader(self):
         release = threading.Event()

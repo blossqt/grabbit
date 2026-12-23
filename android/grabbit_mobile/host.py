@@ -39,10 +39,13 @@ QUERIES = {'aria2.getFiles', 'aria2.getPeers', 'aria2.tellStatus', 'aria2.getSer
 # Left in the app's folder once every download finished before Android was
 # told of each as it finished has been told of too (Host._index).
 INDEXED = 'indexed'
+# The requests that change something: refused once ending, after which nothing
+# more is saved.
+CHANGES = frozenset({'add', 'pause', 'resume', 'remove', 'settings'})
 
 
 class _Stopping(Exception):
-    """Asked for a download while ending: the next downloader is to have it."""
+    """Asked for a change while ending: the next downloader is to have it."""
 
 
 class Host:
@@ -67,6 +70,7 @@ class Host:
         self.messages = deque(maxlen=40)          # (number, level, text)
         self._numbered = 0
         self._lock = threading.Lock()
+        self._changing = threading.Lock()         # a change, or the last save
         self._added = deque(maxlen=200)           # the keys of the downloads taken on
         self.asked = clock()                      # when the window last asked anything
         self.moving = clock()                     # when there was last anything to do
@@ -112,10 +116,11 @@ class Host:
             return
         self.stopping = True
         wire.withdraw(self.boot)
-        try:
-            self.engine.shutdown()          # the list saved, aria2 told to stop
-        except Exception:
-            log.exception('could not shut the engine down cleanly')
+        with self._changing:                # let a change in hand be saved too
+            try:
+                self.engine.shutdown()      # the list saved, aria2 told to stop
+            except Exception:
+                log.exception('could not shut the engine down cleanly')
         self.background.stop()
         server, self.server = self.server, None
         if server is not None:
@@ -176,12 +181,31 @@ class Host:
         """One request from the window; what comes back goes in its reply."""
         self.asked = self.clock()
         op = request.get('op')
+        if op in CHANGES:
+            with self._changing:
+                if self.stopping:
+                    raise _Stopping('the downloader is stopping')
+                return self._change(op, request)
         engine = self.engine
         if op == 'snapshot':
             return self.snapshot(int(request.get('after') or 0))
+        if op == 'query':
+            if request.get('method') not in QUERIES or engine.client is None:
+                return None
+            try:
+                return engine.client.call(request['method'], *(request.get('args') or []))
+            except Aria2Error:
+                return None             # a finished download aria2 has forgotten
+        if op == 'log':
+            task = engine.store.get(request.get('task', ''))
+            return list(task.log[-200:]) if task else []
+        if op == 'ping':
+            return self.boot
+        raise ValueError(f'nothing is done for {op!r}')
+
+    def _change(self, op: str, request: dict):
+        engine = self.engine
         if op == 'add':
-            if self.stopping:
-                raise _Stopping('the downloader is stopping')
             # The window sends one again when the reply was lost on the way.
             key = request.get('key')
             with self._lock:
@@ -207,24 +231,10 @@ class Host:
             engine.remove(list(request.get('ids') or []),
                           delete_files=bool(request.get('delete_files')))
             return True
-        if op == 'query':
-            if request.get('method') not in QUERIES or engine.client is None:
-                return None
-            try:
-                return engine.client.call(request['method'], *(request.get('args') or []))
-            except Aria2Error:
-                return None             # a finished download aria2 has forgotten
-        if op == 'log':
-            task = engine.store.get(request.get('task', ''))
-            return list(task.log[-200:]) if task else []
-        if op == 'settings':
-            self.settings = Settings.load()
-            engine.apply_settings(self.settings)
-            self._follow_network()
-            return True
-        if op == 'ping':
-            return self.boot
-        raise ValueError(f'nothing is done for {op!r}')
+        self.settings = Settings.load()
+        engine.apply_settings(self.settings)
+        self._follow_network()
+        return True
 
     def snapshot(self, after: int = 0) -> dict:
         """Everything the window draws, and the messages it has not had yet."""
