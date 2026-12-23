@@ -86,6 +86,9 @@ folder:
 `bootstrap.ps1` puts the compiler, the Python venv and the bundled binaries in
 `%LOCALAPPDATA%\GrabbitBuild`, which you can delete once the build is done.
 
+FFmpeg 9.1 is compiled from the release at ffmpeg.org by `build\build_ffmpeg.sh`,
+which `bootstrap.ps1` runs. It takes about 12 minutes, once.
+
 Checks that exercise the engine against real downloads:
 
     %LOCALAPPDATA%\GrabbitBuild\venv\Scripts\python.exe build\selftest.py --all
