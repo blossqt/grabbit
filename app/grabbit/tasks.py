@@ -9,6 +9,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 
 from . import ondisk
+from .aria2rpc import Aria2Error
 from .paths import data_dir
 from .torrentmeta import parse_torrent
 from .util import path_inside
@@ -296,6 +297,40 @@ def direct_options(task: Task) -> dict:
     if out:
         options['out'] = './' + out
     return options
+
+
+def checkpoint_direct(store, client) -> None:
+    """Stop plain transfers before aria2's shutdown delay and save their actual names.
+
+    Closing before the next poll can miss a rename or a completion. Keep the
+    user's pause state unchanged so running downloads resume on next start.
+    """
+    running = (State.QUEUED, State.DOWNLOADING, State.CHECKING)
+    pending = [t for t in store if t.gid and t.kind in (KIND_HTTP, KIND_IMAGE)
+               and (t.state in running or t.state == State.PAUSED
+                    or (t.state == State.COMPLETED and not t.file_path))]
+    if not client or not pending:
+        return
+    keys = ['status', 'files', 'completedLength', 'totalLength']
+    calls = [('aria2.forcePause', [t.gid]) for t in pending if t.state in running]
+    calls.extend(('aria2.tellStatus', [t.gid, keys]) for t in pending)
+    try:
+        results = client.multicall(calls)
+    except Aria2Error as exc:
+        log.warning('Could not check downloads on exit: %s', exc)
+        return
+    for task, status in zip(pending, results[-len(pending):]):
+        if not isinstance(status, dict) or status.get('status') not in ('active', 'paused', 'complete'):
+            continue
+        paths = [f.get('path') for f in status.get('files', [])]
+        note_out(task, paths)
+        # A restored, paused transfer has not read its control file yet.
+        task.done = int(status.get('completedLength') or 0) or task.done
+        task.total = int(status.get('totalLength') or 0) or task.total
+        if status['status'] == 'complete':
+            task.state = State.COMPLETED
+            task.completed_at = task.completed_at or time.time()
+            note_reported(task, paths)
 
 
 def note_out(task: Task, reported: list) -> bool:
