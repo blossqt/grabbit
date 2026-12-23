@@ -98,14 +98,31 @@ for dark in false true; do
   done
 done
 
-say 'scrolling: frame times (drawn by the processor here, so slower than any phone)'
-adb shell am force-stop $APP
-adb shell am start -W -n $MAIN --ez demo true --es screen home > /dev/null
-sleep 5
-adb shell dumpsys gfxinfo $APP reset > /dev/null
-for _ in 1 2 3 4 5 6; do adb shell input swipe 360 1150 360 350 180; sleep 0.8; done
-for _ in 1 2 3 4 5 6; do adb shell input swipe 360 450 360 1150 180; sleep 0.8; done
-adb shell dumpsys gfxinfo $APP | grep -E 'Total frames|Janky|percentile|Missed|Slow' | head -20
+say 'scrolling: the time the app itself takes for each frame'
+# One page, six swipes. Android keeps the last 120 frames only, so they are read after each.
+scroll() {
+  adb shell am force-stop $APP
+  adb shell am start -W -n $MAIN --ez demo true --es screen $2 > /dev/null
+  sleep 6
+  adb shell dumpsys gfxinfo $APP reset > /dev/null
+  for go in '360 1150 360 350' '360 1150 360 350' '360 450 360 1150' '360 450 360 1150' '360 1150 360 350' '360 450 360 1150'; do
+    adb shell input swipe $go 180; sleep 0.9
+    adb shell dumpsys gfxinfo $APP framestats
+  done | python3 android-native/tools/frames.py "$1 $2"
+}
+state() { adb shell dumpsys package dexopt | grep -A4 "\[$APP\]" | grep -oE 'status=[a-z-]+|\[status[^]]*\]' | head -1; }
+# As it is when put on by hand: Android compiles it only once the phone lies idle on its charger.
+adb uninstall $APP; adb install "$(apk demo)" > /dev/null; state
+for page in settings home downloading search; do scroll 'just installed' $page; done
+# With its profile beside it, which is how a shop puts an app on.
+dm=$(find "$APKS" -path '*demo*' -name '*.dm' | sort | tail -1)
+if [ -n "$dm" ]; then
+  adb uninstall $APP; mkdir -p beside; cp "$(apk demo)" beside/base.apk; cp "$dm" beside/base.dm
+  adb install-multiple beside/base.apk beside/base.dm; state
+  for page in settings home; do scroll 'with its profile' $page; done
+fi
+adb shell cmd package compile -m speed-profile -f $APP; state
+for page in settings home downloading search; do scroll 'compiled' $page; done
 
 say 'opening from cold, five times'
 for _ in 1 2 3 4 5; do

@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import com.grabbit.nativeapp.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -68,6 +69,24 @@ internal fun TrialUpdates() {
     var run by remember { mutableStateOf<Long?>(null) }
     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("New Grabbit ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+        var moving by remember { mutableStateOf("") }
+        var compiled by remember { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(Unit) {
+            compiled = Smoothness.compiled()
+            while (true) {
+                moving = Smoothness.words()
+                delay(2000)
+            }
+        }
+        if (moving.isNotEmpty()) Text("Scrolling: $moving", style = MaterialTheme.typography.bodyMedium)
+        if (compiled == false) {
+            Text(
+                "Android has not finished speeding this app up. It does that by itself while the phone " +
+                    "is charging and not in use.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (message.isNotEmpty()) {
             Text(
                 message,

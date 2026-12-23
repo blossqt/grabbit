@@ -36,6 +36,7 @@ import com.grabbit.nativeapp.ui.LinkViewModel
 import com.grabbit.nativeapp.ui.Phone
 import com.grabbit.nativeapp.ui.SEARCH
 import com.grabbit.nativeapp.ui.SETTINGS
+import com.grabbit.nativeapp.ui.Smoothness
 import com.grabbit.nativeapp.ui.dev.FakeEngine
 import com.grabbit.nativeapp.ui.dev.demoPictures
 
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
         }
         drawEdgeToEdge(chosenDark())
         askForFastestScreen()
+        Smoothness.watch(window)
 
         engine = if (demo) fake() else EngineRepository.get(this)
 
@@ -195,6 +197,9 @@ class MainActivity : ComponentActivity() {
             .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
             .maxByOrNull { it.refreshRate } ?: return
         window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+        // Android 15 lowers the rate as a scroll slows down, and on a screen that can only step
+        // between rates that is seen as a stutter.
+        if (Build.VERSION.SDK_INT >= 35) window.isFrameRatePowerSavingsBalanced = false
     }
 
     /** Asked once, at the first download, when the question makes sense. */
