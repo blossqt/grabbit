@@ -22,6 +22,8 @@
 
     <!-- Cleartext: thumbnails come from whatever site was linked. Legacy
          storage: lets Android 10 write to Downloads. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <application
         android:enableOnBackInvokedCallback="true"
         android:allowBackup="false"
@@ -86,6 +88,12 @@
                 <data android:mimeType="application/x-bittorrent" />
             </intent-filter>
         </activity>
+
+        <receiver android:name=".engine.ResumeReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name="com.grabbit.nativeapp.engine.EngineService"

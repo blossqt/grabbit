@@ -74,6 +74,16 @@ class ScreensTest {
     private fun card(id: String) = screen.onNodeWithTag("card:$id")
 
     @Test
+    fun speedGraphOpensAndCloses() {
+        show(tab = DOWNLOADING)
+        screen.onNodeWithTag("speed-graph").assertDoesNotExist()
+        screen.onNodeWithTag("transfer-speed").performClick()
+        screen.onNodeWithTag("speed-graph").assertExists()
+        screen.onNodeWithTag("transfer-speed").performClick()
+        screen.onNodeWithTag("speed-graph").assertDoesNotExist()
+    }
+
+    @Test
     fun tappingAPausedOneResumesIt() {
         show(tab = DOWNLOADING)
         card("paused").performClick()

@@ -1,0 +1,85 @@
+package com.grabbit.nativeapp.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.rotate
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+
+/** Only sample when the user has opened the graph and its header is on screen. */
+@Composable
+internal fun TransferSpeed(shelf: Shelf) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val rates by remember(shelf) { derivedStateOf { shelf.now.downSpeed to shelf.now.upSpeed } }
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    val down = if (LocalHanami.current.dark) LocalHanami.current.accent else MaterialTheme.colorScheme.primary
+    fun rate(n: Long) = humanSpeed(n).ifEmpty { "0 B/s" }
+    Row(
+        Modifier.testTag("transfer-speed").clickable(
+            role = Role.Button,
+            onClickLabel = if (expanded) "Hide speed graph" else "Show speed graph",
+        ) { expanded = !expanded }.defaultMinSize(minHeight = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "↓ ${rate(rates.first)}    ↑ ${rate(rates.second)}",
+            color = ink,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Icon(Icons.Forward, null, Modifier.padding(start = 8.dp).size(16.dp)
+            .rotate(if (expanded) -90f else 90f), tint = ink)
+    }
+    if (!expanded) return
+    val samples = remember(shelf) { mutableStateListOf<Pair<Long, Long>>() }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, shelf) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            samples.clear()
+            while (true) {
+                if (samples.size == 61) samples.removeAt(0)
+                samples.add(rates)
+                delay(1000)
+            }
+        }
+    }
+    val grid = LocalHanami.current.track
+    Canvas(Modifier.fillMaxWidth().height(76.dp).testTag("speed-graph").padding(vertical = 6.dp)) {
+        val peak = samples.maxOfOrNull { maxOf(it.first, it.second) }?.coerceAtLeast(1L) ?: 1L
+        for (i in 0..2) {
+            val y = size.height * i / 2
+            drawLine(grid, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+        }
+        for (upload in listOf(true, false)) {
+            val path = Path()
+            val color = if (upload) ink else down
+            samples.forEachIndexed { i, sample ->
+                val x = size.width * (60 - samples.lastIndex + i) / 60
+                val y = size.height * (1f - (if (upload) sample.second else sample.first).toFloat() / peak)
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                if (i == samples.lastIndex) drawCircle(color, 2.dp.toPx(), Offset(x, y))
+            }
+            drawPath(path, color, style = Stroke(2.dp.toPx()))
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("↓ Download", style = MaterialTheme.typography.labelSmall, color = down)
+        Text("↑ Upload", style = MaterialTheme.typography.labelSmall, color = ink)
+        Text("Last minute", style = MaterialTheme.typography.labelSmall, color = ink)
+    }
+}

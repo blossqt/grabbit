@@ -163,7 +163,7 @@ private fun Header(shelf: Shelf, top: Dp, moving: () -> Boolean) {
                 lineHeight = 32.sp,
                 fontWeight = FontWeight.SemiBold,
             )
-            Speed(shelf)
+            TransferSpeed(shelf)
         }
     }
 }
@@ -172,28 +172,6 @@ private fun Header(shelf: Shelf, top: Dp, moving: () -> Boolean) {
 private fun Modifier.hang(above: Dp) = layout { measurable, constraints ->
     val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
     layout(placeable.width, 0) { placeable.place(0, -above.roundToPx()) }
-}
-
-/** Its own composable: a new speed composes this one line and nothing else. */
-@Composable
-private fun Speed(shelf: Shelf) {
-    val words by remember(shelf) {
-        derivedStateOf {
-            val now = shelf.now
-            listOf(
-                if (now.downSpeed > 0) "↓ ${humanSpeed(now.downSpeed)}" else "",
-                if (now.upSpeed > 0) "↑ ${humanSpeed(now.upSpeed)}" else "",
-            ).filter { it.isNotEmpty() }.joinToString("   ")
-        }
-    }
-    if (words.isNotEmpty()) {
-        Text(
-            words,
-            Modifier.padding(top = 4.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-    }
 }
 
 /** Says when the downloader is not simply running. Nothing at all otherwise. */
