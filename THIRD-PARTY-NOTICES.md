@@ -8,7 +8,7 @@ standard output — none of them is linked into Grabbit's code.
 | Program | Where it is | Licence | Source |
 |---|---|---|---|
 | aria2 1.37.0 | `tools/aria2c.exe` | GPL-2.0-or-later (with OpenSSL exception) | https://github.com/aria2/aria2 plus the patch below |
-| FFmpeg | `tools/ffmpeg/` | GPL-3.0-or-later (this is a GPL build) | https://github.com/yt-dlp/FFmpeg-Builds |
+| FFmpeg 9.1 | `tools/ffmpeg/` | GPL-2.0-or-later (this is a GPL build) | https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz |
 | gallery-dl | `tools/gallery-dl.exe` | GPL-2.0-only | https://github.com/mikf/gallery-dl |
 | Deno | `tools/deno/deno.exe` | MIT | https://github.com/denoland/deno |
 
@@ -39,8 +39,13 @@ change is the patch in this repository. To rebuild any of them:
   here, and `build/build_aria2.sh` applies the patch and compiles it. Both the
   upstream source and the change are therefore available to anyone with this
   repository.
-- **FFmpeg** — the binaries come straight from the yt-dlp FFmpeg-Builds release
-  linked above, which publishes the source and build scripts for each build.
+- **FFmpeg** — `build/build_ffmpeg.sh` fetches the exact release linked above and
+  compiles it, unmodified. Linked into it, from MSYS2's packages: x264
+  (GPL-2.0-or-later), libvpx, Opus, Ogg, Vorbis, libwebp, libjxl and Highway
+  (BSD-3-Clause), dav1d (BSD-2-Clause), LAME (LGPL-2.0-or-later), libiconv
+  (LGPL-2.1-or-later), libxml2, Brotli and Little CMS (MIT), zlib (Zlib).
+  Their licences are in `tools/ffmpeg/LIBRARIES.txt`; `tools/ffmpeg/BUILD.txt`
+  gives each one's version, the address of its source and the configure line.
 - **gallery-dl** — the binary is the project's own published Windows build,
   from the source repository linked above.
 
