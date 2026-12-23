@@ -85,6 +85,33 @@ python3 -c 'import PIL' || pip install -q pillow
 sleep 10
 adb logcat -c
 
+# One page, six swipes. Android keeps the last 120 frames only, so they are read after each.
+scroll() {
+  adb shell am force-stop $APP
+  adb shell am start -W -n $MAIN --ez demo true --es screen $2 > /dev/null
+  sleep 6
+  adb shell dumpsys gfxinfo $APP reset > /dev/null
+  for go in '360 1150 360 350' '360 1150 360 350' '360 450 360 1150' '360 450 360 1150' '360 1150 360 350' '360 450 360 1150'; do
+    adb shell input swipe $go 180; sleep 0.9
+    adb shell dumpsys gfxinfo $APP framestats
+  done | python3 android-native/tools/frames.py "$1 $2"
+}
+state() { adb shell dumpsys package dexopt | grep -A4 "\[$APP\]" | grep -oE 'status=[a-z-]+|\[status[^]]*\]' | head -1; }
+
+if [ "$2" = quick ]; then
+  say 'quick: does it install, open and scroll, and is it compiled when asked'
+  adb install "$(apk demo)" || fail 'the demo build does not install'; state
+  for page in settings home; do scroll 'just installed' $page; done
+  adb shell appops set $APP REQUEST_INSTALL_PACKAGES allow
+  adb shell am force-stop $APP; adb shell am start -W -n $MAIN --ez demo true --es screen settings
+  sleep 12; shot speed; tap 'Speed up now'; sleep 12; shot asked
+  tap Update || tap UPDATE || tap Install; sleep 25; state; adb logcat -d | grep -E 'GrabbitPrepare|PackageInstaller|artd|ArtService' | tail -15
+  for page in settings home; do scroll 'after speeding up' $page; done
+  shot after
+  adb logcat -d -b crash | tail -40
+  [ $failed = 0 ] && echo 'QUICK CHECK PASSED'; exit $failed
+fi
+
 say 'the screens, with made-up downloads'
 adb install -r "$(apk demo)" || fail 'the demo build does not install'
 adb shell pm grant $APP android.permission.POST_NOTIFICATIONS
@@ -99,18 +126,6 @@ for dark in false true; do
 done
 
 say 'scrolling: the time the app itself takes for each frame'
-# One page, six swipes. Android keeps the last 120 frames only, so they are read after each.
-scroll() {
-  adb shell am force-stop $APP
-  adb shell am start -W -n $MAIN --ez demo true --es screen $2 > /dev/null
-  sleep 6
-  adb shell dumpsys gfxinfo $APP reset > /dev/null
-  for go in '360 1150 360 350' '360 1150 360 350' '360 450 360 1150' '360 450 360 1150' '360 1150 360 350' '360 450 360 1150'; do
-    adb shell input swipe $go 180; sleep 0.9
-    adb shell dumpsys gfxinfo $APP framestats
-  done | python3 android-native/tools/frames.py "$1 $2"
-}
-state() { adb shell dumpsys package dexopt | grep -A4 "\[$APP\]" | grep -oE 'status=[a-z-]+|\[status[^]]*\]' | head -1; }
 # As it is when put on by hand: Android compiles it only once the phone lies idle on its charger.
 adb uninstall $APP; adb install "$(apk demo)" > /dev/null; state
 for page in settings home downloading search; do scroll 'just installed' $page; done

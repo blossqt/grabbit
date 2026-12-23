@@ -59,7 +59,11 @@ internal object Smoothness {
     /** Whether Android has compiled the app yet; null where it cannot say. */
     suspend fun compiled(): Boolean? = withContext(Dispatchers.IO) {
         try {
-            ProfileVerifier.getCompilationStatusAsync().get().isCompiledWithProfile
+            val status = ProfileVerifier.getCompilationStatusAsync().get()
+            status.isCompiledWithProfile.takeIf {
+                status.profileInstallResultCode !=
+                    ProfileVerifier.CompilationStatus.RESULT_CODE_ERROR_UNSUPPORTED_API_VERSION
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

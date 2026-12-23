@@ -175,6 +175,10 @@ fun SettingsTab(
             letterSpacing = (-0.02).em,
         )
 
+        var compiled by remember { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(current) { if (current) compiled = Smoothness.compiled() }
+        if (compiled == false) Group("Speed") { SpeedUp() }
+
         Group("Look") {
             ChoiceRow(lookPreference) { open = LOOK }
         }

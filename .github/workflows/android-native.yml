@@ -164,7 +164,7 @@ jobs:
           profile: pixel_7_pro
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: false
-          script: timeout 900 bash android-native/tools/emulator_check.sh apks
+          script: timeout 900 bash android-native/tools/emulator_check.sh apks ${{ contains(github.event.head_commit.message, '[quick]') && 'quick' || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: emulator, path: shots }
