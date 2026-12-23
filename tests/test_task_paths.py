@@ -342,6 +342,7 @@ class UnchosenTests(Folders):
         self.assertEqual(sorted(task_paths(task, Client([theirs, *ours]))), ours)
 
     def test_both_engines_note_them_at_the_first_hand_over(self):
+        self.enterContext(mock.patch.dict(os.environ, ANDROID_PRIVATE=self.root))
         paths.set_data_dir(os.path.join(self.root, 'data'))
         from grabbit.engine import Engine
         from grabbit.settings import Settings
@@ -497,6 +498,34 @@ class EngineTests(Folders):
         self.assertEqual(direct_options(task), {'dir': self.saves, 'continue': 'false', 'out': './x.1.zip'})
         task.file_path = os.path.join(self.saves, 'x.2.zip')
         self.assertEqual(direct_options(task), {'dir': self.saves, 'continue': 'true', 'out': './x.2.zip'})
+
+    def test_shutdown_before_the_first_poll_and_after_an_unseen_completion(self):
+        from grabbit.engine import Engine
+        from grabbit.settings import Settings
+        from grabbit.aria2rpc import Aria2Error
+        for engine in (self.mobile(), Engine(Settings(download_dir=self.saves))):
+            engine.store = TaskStore()
+            engine.client = mock.Mock()
+            running = engine.store.add(Task(save_dir=self.saves, out='x.zip', gid='1'))
+            finished = engine.store.add(Task(save_dir=self.saves, out='y.zip', gid='2'))
+            paused = engine.store.add(Task(save_dir=self.saves, gid='3', state=State.PAUSED, done=5, total=12))
+            late = engine.store.add(Task(save_dir=self.saves, gid='4', state=State.COMPLETED, out='z.zip'))
+            engine.client.multicall.return_value = [
+                '1', Aria2Error('Already complete'),
+                {'status': 'active', 'files': [{'path': self.path('x.1.zip')}], 'completedLength': '0'},
+                {'status': 'complete', 'files': [{'path': self.path('y.1.zip')}], 'completedLength': '7'},
+                {'status': 'paused', 'completedLength': '0', 'totalLength': '0'},
+                {'status': 'complete', 'files': [{'path': self.path('z.1.zip')}], 'completedLength': '8'}]
+            client = engine.client
+            with mock.patch.object(engine.store, 'save') as save:
+                engine.shutdown()
+            save.assert_called_once_with(force=True)
+            self.assertEqual(client.multicall.call_args.args[0][:2],
+                             [('aria2.forcePause', ['1']), ('aria2.forcePause', ['2'])])
+            self.assertEqual((running.out, running.state), ('x.1.zip', State.QUEUED))
+            self.assertEqual((finished.file_path, finished.state), (self.path('y.1.zip'), State.COMPLETED))
+            self.assertEqual((paused.state, paused.done, paused.total), (State.PAUSED, 5, 12))
+            self.assertEqual(late.file_path, self.path('z.1.zip'))
 
     def test_the_phone_notes_the_name_a_download_runs_under(self):
         engine = self.mobile()

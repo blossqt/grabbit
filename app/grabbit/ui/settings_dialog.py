@@ -10,6 +10,7 @@ from .. import APP_NAME, APP_VERSION, associations, media
 from ..paths import data_dir, find_tool
 from ..settings import COOKIE_BROWSERS, VIDEO_QUALITIES
 from . import icons, suitesettings, theme
+from .suitebloom import Blossom
 from .suitesettings import form, label, note, section, switch
 
 # Where a refused download is told to look, as this window names it. Set here rather than in
@@ -23,12 +24,14 @@ class SettingsDialog(QDialog):
 
     def __init__(self, settings, parent=None):
         super().__init__(parent)
-        theme.frost(self, backdrop=theme.BACKDROP)
+        theme.frost(self)
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.92, 0.65))
         self.settings = settings
         self.restart_needed = False
         self.setWindowTitle('Grabbit settings')
         self.resize(860, 640)
         frame = suitesettings.SettingsFrame(self, icons.render_app_icon(28))
+        frame.pages.currentChanged.connect(self.blossom.turned)
         pages = iter(self.PAGES)
 
         # ---------------------------------------------------------- downloads

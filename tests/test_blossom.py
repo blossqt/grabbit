@@ -25,6 +25,7 @@ paths.set_data_dir(str(WORK))
 from grabbit.settings import Settings  # noqa: E402
 from grabbit.tasks import State, Task, TaskStore  # noqa: E402
 from grabbit.ui import main_window, suitebloom, suitetheme, theme  # noqa: E402
+from grabbit.ui.settings_dialog import SettingsDialog  # noqa: E402
 from grabbit.ui.transfer_model import COL_PROGRESS, TASK_ID_ROLE, ProgressDelegate  # noqa: E402
 
 theme.install(app)
@@ -234,6 +235,22 @@ class BlossomTest(unittest.TestCase):
             ProgressDelegate().paint(painter, option, index)
             painter.end()
             self.assertEqual(inks[-1], role.color().name())
+
+
+class SettingsTest(unittest.TestCase):
+    def test_settings_has_the_flower_in_place_of_the_photo(self):
+        for window in (SettingsDialog(Settings(download_dir=str(WORK))),):
+            with self.subTest(type(window).__name__):
+                self.addCleanup(window.deleteLater)
+                self.addCleanup(window.hide)
+                window.show()
+                QApplication.processEvents()
+                bed = window.blossom._bed
+                self.assertIs([w for w in window.children() if isinstance(w, QWidget)][0], bed)
+                self.assertEqual(bed.geometry(), window.blossom.rect())
+                window.blossom._find_words()
+                self.assertTrue(window.blossom._words, 'dimmed under its words')
+        self.assertEqual(list(Path(theme.__file__).parent.glob('*.jpg')), [])
 
 
 class LabelTests(unittest.TestCase):

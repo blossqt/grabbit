@@ -22,7 +22,7 @@ from grabbit import ondisk
 from grabbit.aria2rpc import Aria2Error, Aria2Process
 from grabbit.tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
                            CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, direct_options,
-                           note_file, note_out, note_reported, remove_empty_folders, task_paths)
+                           checkpoint_direct, note_file, note_out, note_reported, remove_empty_folders, task_paths)
 from grabbit.torrentmeta import parse_torrent, select_file_spec
 from grabbit.util import human_size, ipv6_available, path_inside, safe_filename, sweep_clips
 
@@ -1239,6 +1239,7 @@ class MobileEngine:
         self.running = False
         for job in list(self._media_jobs.values()):
             job.cancel()
+        checkpoint_direct(self.store, self.client)
         self.store.save(force=True)
         if self.process:
             self.process.stop(wait=False)
