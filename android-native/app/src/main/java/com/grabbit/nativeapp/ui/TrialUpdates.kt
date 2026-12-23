@@ -16,25 +16,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 
-// The published Kivy APK has a different package. Only offer native trial builds,
-// and let the user inspect the Actions page before downloading anything.
+// Its releases are marked as early versions, with tags of their own: the repository's latest
+// release is the other Grabbit.
 private const val REPO = "blossqt/grabbit"
-private const val BRANCH = "claude/project-thread-3rdpe4"
+private const val TAG = "native-v0.1."
 
-internal fun newerTrial(json: String, installed: Int): Long? {
-    val runs = JSONObject(json).getJSONArray("workflow_runs")
-    if (runs.length() == 0) return null
-    val run = runs.getJSONObject(0)
-    if (run.getString("head_branch") != BRANCH || run.getString("conclusion") != "success") return null
-    return run.getLong("id").takeIf { it > 0 && run.getInt("run_number") > installed }
+internal class Release(val number: Int, val page: String)
+
+/** The newest release later than the installed one, from GitHub's list. */
+internal fun newerRelease(json: String, installed: Int): Release? {
+    val list = JSONArray(json)
+    return (0 until list.length()).map { list.getJSONObject(it) }.mapNotNull { one ->
+        val tag = one.optString("tag_name")
+        val number = tag.removePrefix(TAG).toIntOrNull()
+        if (!tag.startsWith(TAG) || number == null || number <= installed || one.optBoolean("draft")) null
+        else Release(number, "https://github.com/$REPO/releases/tag/$tag")
+    }.maxByOrNull { it.number }
 }
 
 private fun fetch(path: String): String {
-    val url = URL("https://api.github.com/repos/$REPO/actions/$path")
+    val url = URL("https://api.github.com/repos/$REPO/$path")
     val connection = url.openConnection() as HttpURLConnection
     try {
         connection.connectTimeout = 6000
@@ -47,17 +52,8 @@ private fun fetch(path: String): String {
     }
 }
 
-internal fun availableApk(json: String): Boolean {
-    val files = JSONObject(json).getJSONArray("artifacts")
-    return (0 until files.length()).any { index ->
-        val file = files.getJSONObject(index)
-        file.optString("name") == "grabbit-native-arm64-v8a" && !file.optBoolean("expired", true)
-    }
-}
-
-private suspend fun latestTrial(): Long? = withContext(Dispatchers.IO) {
-    val json = fetch("workflows/android-native.yml/runs?branch=$BRANCH&status=success&per_page=1")
-    newerTrial(json, BuildConfig.VERSION_CODE)?.takeIf { availableApk(fetch("runs/$it/artifacts")) }
+private suspend fun latest(): Release? = withContext(Dispatchers.IO) {
+    newerRelease(fetch("releases?per_page=50"), BuildConfig.VERSION_CODE)
 }
 
 @Composable
@@ -66,7 +62,7 @@ internal fun TrialUpdates() {
     val browser = LocalUriHandler.current
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
-    var run by remember { mutableStateOf<Long?>(null) }
+    var found by remember { mutableStateOf<Release?>(null) }
     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("New Grabbit ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
         var moving by remember { mutableStateOf("") }
@@ -84,11 +80,11 @@ internal fun TrialUpdates() {
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        val available = run
+        val available = found
         if (available != null) {
-            SoftButton("View build on GitHub", {
+            SoftButton("Get it from GitHub", {
                 try {
-                    browser.openUri("https://github.com/$REPO/actions/runs/$available")
+                    browser.openUri(available.page)
                 } catch (_: Exception) {
                     message = "Could not open GitHub. Check your browser and try again."
                 }
@@ -99,9 +95,10 @@ internal fun TrialUpdates() {
                 message = "" // so that the same answer is said again
                 scope.launch {
                     try {
-                        run = latestTrial()
-                        message = if (run == null) "No newer native trial is available."
-                            else "A newer native trial is available. Sign in to GitHub to download the ARM64 build."
+                        val newer = latest()
+                        found = newer
+                        message = if (newer == null) "This is the newest version."
+                            else "Version 0.1.${newer.number} is out."
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {

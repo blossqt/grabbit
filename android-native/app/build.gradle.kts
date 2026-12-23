@@ -26,7 +26,7 @@ android {
     }
 
     signingConfigs {
-        // A key made for these test builds alone, kept by CI so that one installs over the last.
+        // Grabbit's own key, which CI brings, so that one build installs over the last.
         create("test") {
             storeFile = file(System.getenv("NATIVE_KEYSTORE") ?: "test.keystore")
             storePassword = "android"

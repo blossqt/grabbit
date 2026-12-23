@@ -1,10 +1,16 @@
 name: Native Android app
 
 # The phone app being rebuilt in Kotlin (android-native/). It is a separate app from the one
-# android.yml builds, with an id of its own, and nothing here is part of a release.
+# android.yml builds, with an id of its own, and goes out as early versions of its own: run this on
+# main with `publish` ticked.
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Put the APK out as an early version, once it is checked
+        type: boolean
+        default: false
   push:
     branches: ['claude/**']
     paths: ['android-native/**', '.github/workflows/android-native.yml']
@@ -103,20 +109,21 @@ jobs:
           python android-native/tools/pack.py --abi ${{ matrix.abi }} --python "$RUNNER_TEMP/python" \
             --launcher "$RUNNER_TEMP/launcher" --tools vendor/android --strip "$STRIP"
 
-      # Made once and kept, so one test build installs over the last. Not the release key.
-      - name: Restore the test key
-        id: key
-        uses: actions/cache@v4
-        with:
-          path: ~/native-key
-          key: native-test-key-v1
-      - name: Make the test key
+      # Android installs an APK over an earlier one only when both have one key, so every build has
+      # Grabbit's own (see android.yml). Without it, as in a fork, one made for the occasion.
+      - name: Install the signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
           mkdir -p ~/native-key
-          [ -f ~/native-key/test.keystore ] || keytool -genkeypair -keystore ~/native-key/test.keystore \
-            -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
-            -validity 10000 -dname 'CN=Grabbit test'
-          echo "NATIVE_KEYSTORE=$HOME/native-key/test.keystore" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > ~/native-key/key.keystore
+          else
+            keytool -genkeypair -keystore ~/native-key/key.keystore \
+              -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname 'CN=Grabbit test'
+          fi
+          echo "NATIVE_KEYSTORE=$HOME/native-key/key.keystore" >> "$GITHUB_ENV"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -129,6 +136,21 @@ jobs:
           else tasks='assembleRelease assembleDemo assembleDebug assembleDebugAndroidTest'; fi
           gradle --no-daemon --console=plain -Pabi=${{ matrix.abi }} -Pbuild=${{ github.run_number }} $tasks
           ls -l app/build/outputs/apk/*/*.apk app/build/outputs/apk/*/*/*.apk 2>/dev/null || true
+
+      - name: Check who signed it
+        if: matrix.abi == 'arm64-v8a'
+        env:
+          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+        run: |
+          signer=$("$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs \
+            android-native/app/build/outputs/apk/release/app-release.apk | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          echo "signed by $signer"
+          if [ "$signer" != "$(tr -d '[:space:]' < build/android/signing-sha256.txt)" ]; then
+            if [ "$HAS_KEY" = true ] || [ '${{ inputs.publish }}' = true ]; then
+              echo '::error::not signed with the key later versions will have'; exit 1
+            fi
+            echo '::warning::signed with a throwaway key: this cannot be released'
+          fi
 
       - name: What the size is made of
         if: matrix.abi == 'arm64-v8a'
@@ -164,7 +186,35 @@ jobs:
           profile: pixel_7_pro
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: false
-          script: timeout 900 bash android-native/tools/emulator_check.sh apks ${{ contains(github.event.head_commit.message, '[quick]') && 'quick' || '' }}
+          script: timeout 900 bash android-native/tools/emulator_check.sh apks ${{ (inputs.publish || contains(github.event.head_commit.message, '[quick]')) && 'quick' || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: emulator, path: shots }
+
+  # An early version, which GitHub never calls the latest release: that is the other Grabbit's, and
+  # what its updaters read.
+  publish:
+    needs: [checks, build, emulator]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LEAK_WORDS: ${{ secrets.LEAK_WORDS }}
+      TAG: native-v0.1.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: grabbit-native-arm64-v8a, path: apk }
+      - run: |
+          apk="New-Grabbit-0.1.${{ github.run_number }}-arm64.apk"
+          mv "$(find apk -name 'Grabbit-native-test-*.apk' | head -1)" "$apk"
+          python3 build/leakcheck.py --text android-native/RELEASE.md
+          python3 build/leakcheck.py --zip "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          gh release create "$TAG" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title "New Grabbit 0.1.${{ github.run_number }} (early version)" \
+            --notes-file android-native/RELEASE.md
+          gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '"latest is still " + .tagName'

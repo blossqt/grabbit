@@ -1,26 +1,17 @@
 package com.grabbit.nativeapp
 
-import com.grabbit.nativeapp.ui.newerTrial
-import com.grabbit.nativeapp.ui.availableApk
+import com.grabbit.nativeapp.ui.newerRelease
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TrialTest {
-    @Test fun ignoresExpiredAndEmulatorBuilds() {
-        val json = """{"artifacts":[{"name":"grabbit-native-arm64-v8a","expired":false}]}"""
-        assertEquals(true, availableApk(json))
-        assertEquals(false, availableApk(json.replace("false", "true")))
-        assertEquals(false, availableApk(json.replace("arm64-v8a", "x86_64")))
-    }
-
-    @Test fun offersOnlyANewerSuccessfulTrial() {
-        val json = """{"workflow_runs":[{"head_branch":"claude/project-thread-3rdpe4",
-            "id":123,"run_number":42,"conclusion":"success"}]}"""
-        assertEquals(123L, newerTrial(json, 41))
-        assertNull(newerTrial(json, 42))
-        assertNull(newerTrial(json.replace("success", "failure"), 41))
-        assertNull(newerTrial(json.replace("claude/", "other/"), 41))
-        assertNull(newerTrial("""{"workflow_runs":[]}""", 41))
+    @Test fun offersOnlyANewerReleaseOfItsOwn() {
+        val json = """[{"tag_name":"v1.5.99"},{"tag_name":"native-v0.1.9"},{"tag_name":"native-v0.1.42"},
+            {"tag_name":"native-v0.1.50","draft":true}]"""
+        assertEquals(42, newerRelease(json, 41)?.number)
+        assertEquals("https://github.com/blossqt/grabbit/releases/tag/native-v0.1.42", newerRelease(json, 8)?.page)
+        assertNull(newerRelease(json, 42))
+        assertNull(newerRelease("[]", 1))
     }
 }
