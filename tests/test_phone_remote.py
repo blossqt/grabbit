@@ -446,6 +446,131 @@ class RemoteTests(unittest.TestCase):
             time.sleep(1.5)
         self.assertEqual(len(begun), 2)
 
+    def unsent(self):
+        return phone_paths.data_dir() / 'unsent.json'
+
+    def slow(self, seconds, *ops):
+        def fault(host, request, answer):
+            if request['op'] in ops:
+                time.sleep(seconds)
+            return answer(request)
+
+        self.fault = fault
+
+    def test_a_slow_start_does_not_flash_the_banner(self):
+        with mock.patch.object(remote, 'SILENT', 0.6):
+            engine = self.window(start=False)
+            seen = []
+            engine.on_change = lambda: seen.append(engine.failing)
+            self.run_window(engine)
+            time.sleep(1.2)
+            self.slow(0.4, 'snapshot')
+            self.host()
+            self.assertTrue(wait(lambda: engine.store.get('one')))
+        self.assertEqual(set(seen) - {''}, set())
+
+    def test_a_closing_window_leaves_the_new_one_its_downloads(self):
+        self.host()
+        self.slow(0.6, 'ping')
+        old = self.window()
+        self.assertTrue(wait(lambda: old.store.get('one')))
+        old.add_analysis(self.link('http://example.invalid/1'))
+        time.sleep(0.05)
+        with mock.patch.object(remote, 'JOIN', 0.05):
+            old.shutdown()
+        new = self.window(start=False)
+        new.add_analysis(self.link('http://example.invalid/2'))
+        new.set_active(False)
+        old._thread.join(5)
+        kept = self.unsent().read_text(encoding='utf-8')
+        self.assertIn('invalid/2', kept)
+        self.assertNotIn('invalid/1', kept)
+
+    def test_an_add_another_window_handed_over_is_not_sent_to_the_replacement(self):
+        first = self.host()
+        pings, go = [], threading.Event()
+        self.addCleanup(go.set)
+
+        def fault(host, request, answer):
+            if request['op'] == 'ping' and host is first:
+                pings.append(1)
+                if len(pings) == 1:
+                    time.sleep(0.5)         # the old window's, and then it sends
+                else:
+                    go.wait(5)              # the new one's: the downloader goes
+            result = answer(request)
+            if request['op'] == 'add' and host is first:
+                release.wait(5)             # taken, and never confirmed
+            return result
+
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.fault = fault
+        old = self.window()
+        self.assertTrue(wait(lambda: old.store.get('one')))
+        old.add_analysis(self.link())
+        time.sleep(0.05)
+        with mock.patch.object(remote, 'CLOSING', 1.0), mock.patch.object(remote, 'JOIN', 0.05):
+            old.shutdown()
+        self.window()
+        self.assertTrue(wait(lambda: first.added))
+        old._thread.join(5)
+        second = self.host()
+        self.end(first)
+        go.set()
+        self.assertTrue(wait(lambda: self.messages, 5))
+        time.sleep(0.3)
+        self.assertEqual((len(first.added), len(second.added)), (1, 0))
+
+    def test_a_download_a_day_old_is_dropped_and_said(self):
+        with mock.patch.object(remote, 'CLOSING', 0.2):
+            first = self.window()
+            first.add_analysis(self.link())
+            first.add_analysis(self.link())
+            first.shutdown()
+            first._thread.join(5)
+        host = self.host()
+        later = time.time() + 90000
+        with mock.patch.object(remote.time, 'time', lambda: later):
+            second = self.window()
+        self.assertTrue(wait(lambda: second.store.get('one')))
+        time.sleep(0.2)
+        self.assertEqual((host.added, self.messages, self.unsent().exists()),
+                         ([], [('warning', remote.EXPIRED)], False))
+
+    def test_leaving_the_screen_writes_down_what_is_still_to_send(self):
+        engine = self.window()
+        engine.add_analysis(self.link())
+        engine.set_active(False)
+        self.assertIn('invalid/a', self.unsent().read_text(encoding='utf-8'))
+
+    def test_closing_does_not_wait_for_a_request_that_only_reads(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def fault(host, request, answer):
+            if request['op'] == 'log':
+                release.wait(5)
+            return answer(request)
+
+        self.fault = fault
+        self.host()
+        engine = self.window()
+        self.assertTrue(wait(lambda: engine.store.get('one')))
+        engine.fetch_log(engine.store.get('one'), lambda lines: None)
+        time.sleep(0.1)
+        began = time.monotonic()
+        engine.shutdown()
+        self.assertLess(time.monotonic() - began, 0.2)
+
+    def test_an_unreadable_file_of_downloads_is_removed(self):
+        for text in ('{bad', 'null', '[5]', '[{"request": {"op": "add", "key": "k"}}]'):
+            self.unsent().write_text(text, encoding='utf-8')
+            engine = self.window()
+            self.assertFalse(self.unsent().exists(), text)
+            engine.shutdown()
+            engine._thread.join(5)
+
     def test_closing_does_not_wait_for_a_silent_downloader(self):
         release = threading.Event()
         self.addCleanup(release.set)

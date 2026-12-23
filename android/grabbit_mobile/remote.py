@@ -56,6 +56,13 @@ RELAUNCH = 2.0
 CLOSING = 3.0
 JOIN = 1.0
 UNSENT = 'unsent.json'
+STALE = 24 * 60 * 60.0                  # how long a kept download is still wanted
+EXPIRED = ('A download from more than a day ago was not added. '
+           'Add it again if it is still wanted.')
+# A window opened as the last one closes shares that file with it.
+_FILE_LOCK = threading.Lock()
+# Requests that only read: a closing window does not wait for these.
+READS = frozenset({'snapshot', 'log', 'query'})
 # The requests that change what is in the list, worth extra looks afterwards.
 TAPS = frozenset({'add', 'pause', 'resume', 'remove'})
 FAILING = 'The downloader is not responding. Grabbit is trying again.'
@@ -122,7 +129,7 @@ class RemoteEngine:
         self._outbox = {}               # downloads asked for, not yet confirmed
         self._outbox_lock = threading.Lock()
         self._kept = False              # and whether they are written down
-        self._busy = False              # a request other than a snapshot is out
+        self._busy = ''                 # the request out, snapshots aside
         self._stop_by = 0.0             # when a closing window gives up sending
         self._relaunch = None           # when to try starting it once more
         self._tries = 0                 # how often its reply has been lost
@@ -182,6 +189,9 @@ class RemoteEngine:
             self._launched = 0.0                # if it has gone, start it at once
             self._quick = True
         self._active = active
+        if not active and self._outbox:
+            # A phone may end the app from here on without another word.
+            self._save_outbox(keep=True)
         if active:
             self._requests.put(None)            # wake the talker for a snapshot
             self._wake.set()
@@ -198,57 +208,119 @@ class RemoteEngine:
         self._stop.set()
         self._requests.put(None)
         self._wake.set()
-        if self._thread is not None and (self._busy or self._outbox or self._pending()):
+        if self._thread is not None and (
+                self._outbox or (self._busy and self._busy not in READS) or self._pending()):
             self._save_outbox()
             self._thread.join(JOIN)
 
     def _pending(self) -> bool:
-        """Whether anything asked for has still to be sent."""
+        """Whether a change asked for has still to be sent."""
         with self._requests.mutex:
-            return self._unsent is not None or any(
-                item is not None for item in self._requests.queue)
+            return any(item is not None and item[0].get('op') not in READS
+                       for item in (self._unsent, *self._requests.queue))
 
     # ------------------------------------------------- downloads not yet sent
-    def _save_outbox(self):
-        """Keep the file of undelivered downloads true, once there is reason
-        to have one: the window is closing, or began with one."""
-        with self._outbox_lock:
-            if not (self._stop.is_set() or self._kept):
+    @staticmethod
+    def _read_kept() -> dict:
+        """The downloads written down, by key. A file that cannot be read is
+        removed, having been logged: it would only fail again."""
+        path = paths.data_dir() / UNSENT
+        try:
+            entries = json.loads(path.read_text(encoding='utf-8'))
+            kept = {}
+            for entry in entries:
+                request = entry['request']
+                if not (request['op'] == 'add' and isinstance(request['analysis'], dict)):
+                    raise ValueError('not a download')
+                kept[request['key']] = entry
+            return kept
+        except FileNotFoundError:
+            return {}
+        except Exception:
+            log.exception('could not read the unsent downloads')
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return {}
+
+    def _save_outbox(self, keep: bool = False, forget: str = '', revert: str = ''):
+        """Bring the file up to date with this window's downloads, leaving any
+        other window's as they are. Written only once there is reason to: the
+        app leaving the screen or closing, or a file already there."""
+        with _FILE_LOCK:
+            if not (keep or self._stop.is_set() or self._kept):
                 return
             try:
+                kept = self._read_kept()
+                kept.pop(forget, None)
+                written = []
+                with self._outbox_lock:
+                    for key, entry in self._outbox.items():
+                        if entry.get('filed') and key not in kept:
+                            continue            # another window has seen to it
+                        if entry['to'] is None and key != revert and key in kept:
+                            entry['to'] = kept[key].get('to')
+                        written.append(entry)
+                        kept[key] = {name: entry[name] for name in ('request', 'to', 'at')}
                 path = paths.data_dir() / UNSENT
-                if not self._outbox:
+                self._kept = bool(kept)
+                if not kept:
                     path.unlink(missing_ok=True)
-                    self._kept = False
                     return
                 tmp = path.with_suffix('.tmp')
-                tmp.write_text(json.dumps(list(self._outbox.values()), default=str),
-                               encoding='utf-8')
+                tmp.write_text(json.dumps(list(kept.values()), default=str), encoding='utf-8')
                 os.replace(tmp, path)
-                self._kept = True
+                for entry in written:
+                    entry['filed'] = True       # only once it is really there
             except OSError as exc:
                 log.warning('could not keep the unsent downloads: %s', exc)
 
     def _restore(self):
         """Send what the window closed before it could, last time."""
-        try:
-            entries = json.loads((paths.data_dir() / UNSENT).read_text(encoding='utf-8'))
-            for entry in entries:
-                request = entry['request']
-                self._outbox[request['key']] = {'request': request, 'to': entry.get('to')}
-                self._kept = True
-                self._ask(request)
-                if entry.get('to') is None:
-                    self.expect(request['analysis'].get('fields', {}).get('title', ''))
-        except FileNotFoundError:
-            pass
-        except Exception:
-            log.exception('could not read the unsent downloads')
+        with _FILE_LOCK:
+            kept = self._read_kept()
+        stale = []
+        for key, entry in kept.items():
+            request = entry['request']
+            at = entry.get('at') or time.time()
+            self._kept = True
+            if time.time() - at > STALE:
+                stale.append(key)
+                continue
+            self._outbox[key] = {'request': request, 'to': entry.get('to'), 'at': at,
+                                 'filed': True}
+            self._ask(request)
+            if entry.get('to') is None:
+                self.expect(request['analysis'].get('fields', {}).get('title', ''))
+        for key in stale:
+            self._save_outbox(forget=key)
+        if stale:
+            self._later(self.on_message, 'warning', EXPIRED)
+        elif not kept:
+            try:
+                (paths.data_dir() / UNSENT).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _claim(self, entry: dict):
+        """Before a download goes: what the file now says of it, since another
+        window may have handed it over. None when it has been seen to, False
+        when this downloader cannot tell whether it has had it."""
+        with _FILE_LOCK:
+            if entry.get('filed'):
+                kept = self._read_kept().get(entry['request']['key'])
+                if kept is None:
+                    return None
+                entry['to'] = kept.get('to') or entry['to']
+        if entry['to'] is not None and not (self._keys and entry['to'] == self._boot):
+            return False
+        return True
 
     def _forget(self, request: dict):
         with self._outbox_lock:
             self._outbox.pop(request.get('key'), None)
-        self._save_outbox()
+        self._save_outbox(forget=request.get('key'))
 
     # --------------------------------------------------- what is asked for
     def analyze_link(self, url: str, on_done) -> None:
@@ -270,7 +342,7 @@ class RemoteEngine:
                    'choice': dict(choice or {})}
         with self._outbox_lock:
             # 'to' is the downloader that may have had it.
-            self._outbox[request['key']] = {'request': request, 'to': None}
+            self._outbox[request['key']] = {'request': request, 'to': None, 'at': time.time()}
         self._ask(request)
 
     def pause(self, task_ids):
@@ -442,6 +514,10 @@ class RemoteEngine:
         self._keys = bool(hello.get('keys'))        # an older one does not say
         self._reader = reader
         self._relaunch = None
+        if self._drops <= 1:
+            # Silence is counted from here, not from before there was a line;
+            # but a line that keeps dropping does not put it off for ever.
+            self._heard = time.monotonic()
         self.connected = True
         return sock
 
@@ -473,17 +549,9 @@ class RemoteEngine:
         request, callback = item
         op = request.get('op')
         entry = self._outbox.get(request.get('key')) if op == 'add' else None
-        if entry is not None and entry['to'] is not None and not (
-                self._keys and entry['to'] == self._boot):
-            # This downloader cannot tell whether it has been done already.
-            self._tries = 0
-            self._forget(request)
-            log.warning('not sending %s again: it may have been done', op)
-            self._later(self.on_message, 'warning', UNCONFIRMED)
-            return
         self._sent = probing = False
-        before = entry and entry['to']
-        self._busy = True
+        before = None
+        self._busy = op
         try:
             if entry is not None:
                 # A line left over from a downloader that has gone takes a
@@ -492,7 +560,15 @@ class RemoteEngine:
                 probing = True
                 self._call(sock, {'op': 'ping'})
                 probing = self._sent = False
-                entry['to'] = self._boot        # written down before it goes
+                claimed = self._claim(entry)
+                if not claimed:
+                    self._tries = 0
+                    self._forget(request)
+                    if claimed is False:
+                        log.warning('not sending %s again: it may have been done', op)
+                        self._later(self.on_message, 'warning', UNCONFIRMED)
+                    return
+                before, entry['to'] = entry['to'], self._boot    # written down before it goes
                 self._save_outbox()
             result = self._call(sock, request)
         except RemoteError as exc:
@@ -504,9 +580,9 @@ class RemoteEngine:
             # like as not. It goes first once there is a line again.
             if self._sent and not probing:
                 self._tries += 1
-            elif entry is not None:
+            elif entry is not None and not probing:
                 entry['to'] = before            # it never left
-                self._save_outbox()
+                self._save_outbox(revert=request['key'])
             if self._tries < 3:
                 self._unsent = item
             else:
@@ -522,7 +598,7 @@ class RemoteEngine:
                     self._guard(callback, None)
             raise
         finally:
-            self._busy = False
+            self._busy = ''
         self._tries = 0
         self._heard = time.monotonic()          # it answered, however long it took
         if entry is not None:
@@ -568,7 +644,7 @@ class RemoteEngine:
                 now = time.monotonic()
                 # A closing window waits for what was asked, not for the list.
                 if now > deadline or (self._stop.is_set() and (now > self._stop_by or (
-                        request['op'] == 'snapshot' and not self._pending()))):
+                        request['op'] in READS and not self._pending()))):
                     raise OSError('the downloader did not answer')
                 continue
             if reply is None:
