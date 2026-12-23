@@ -209,8 +209,10 @@ def run(incoming: int, outgoing: int) -> int:
         if not leaving.is_set():
             host = NativeHost(Settings.load(), bridge)
             hosts.append(host)
+            # Publish a running warm-up before the service accepts links.
+            host.warmup = threading.Thread(target=warm_up, name='grabbit-warm', daemon=True)
+            host.warmup.start()
             host.start()
-            threading.Thread(target=warm_up, name='grabbit-warm', daemon=True).start()
             if not leaving.is_set():
                 host.run()
     finally:

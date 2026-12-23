@@ -192,6 +192,7 @@ class NativeHost(host_mod.Host):
         self.wake = threading.Event()           # set to end the main loop now
         self._reads = OrderedDict()             # id -> Analysis, oldest first
         self._reading = 0
+        self.warmup = None
         self._reads_lock = threading.Lock()
         self._preview_lock = threading.Lock()
         self._preview_stream = (None, None)
@@ -361,6 +362,11 @@ class NativeHost(host_mod.Host):
         with self._reads_lock:
             self._reading += 1
         try:
+            # Importing yt_dlp.extractor during yt_dlp package initialization
+            # can deadlock the module loaders and cache an empty extractor list.
+            # Only this link reader waits. Other requests and the UI stay live.
+            if self.warmup is not None:
+                self.warmup.join()
             # The engine's own reading, which needs no aria2 and never raises.
             self.engine.analyze_link(url, keep)
             done.wait()

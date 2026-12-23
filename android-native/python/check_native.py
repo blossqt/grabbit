@@ -570,6 +570,12 @@ def check_descriptions():
         check('preview reuses the stream', nh.NativeHost.preview(host, '1', 12.5) == 'anBlZw=='
               and find.call_count == 1)
         preview.assert_called_with('stream', 12.5)
+    order = []
+    host.warmup = SimpleNamespace(join=lambda: order.append('ready'))
+    host.engine = SimpleNamespace(analyze_link=lambda url, callback: (order.append('read'), callback(one)))
+    host.clock, host._reading = time.monotonic, 0
+    nh.NativeHost.read(host, one.url)
+    check('first shared link waits for extractor imports', order == ['ready', 'read'] and host._reading == 0)
     for bad in (-1, 65, float('nan')):
         try:
             nh.how(one, settings, {'type': 'image', 'frame_at': bad})

@@ -21,15 +21,21 @@ apk() {   # apk <release|demo|debug|androidTest>
 # A freshly booted CI image can leave a Pixel Launcher ANR over Grabbit.
 # Only dismiss that launcher dialog. Never dismiss a Grabbit failure.
 check_launcher() {
-  if adb shell dumpsys window windows | grep -iE 'mCurrentFocus.*(not responding|ANR).*launcher' >/dev/null; then
-    echo "Closing stalled emulator launcher"
-    tap "Close app"
-    sleep 2
+  # Window titles differ between images. Read the actual system dialog, not
+  # just the focused window (which can still be the app behind the dialog).
+  if adb shell dumpsys window windows | grep -iE '(not responding|ANR|Application Error).*launcher' >/dev/null ||
+     [ "$1" = home-light ] || [ "$1" = real-link ]; then
+    if timeout 12 adb shell uiautomator dump /sdcard/dialog.xml >/dev/null 2>&1 &&
+       adb shell cat /sdcard/dialog.xml | grep -iE 'Pixel Launcher.*responding' >/dev/null; then
+      echo "Closing stalled Pixel Launcher in the disposable emulator"
+      adb shell am force-stop com.google.android.apps.nexuslauncher
+      sleep 2
+    fi
   fi
 }
 
 shot() {
-  check_launcher
+  check_launcher "$1"
   adb exec-out screencap -p > "shots/$1.png"
   python3 - "$1" <<'PY'
 import base64, io, sys
@@ -43,14 +49,17 @@ PY
 }
 # Taps the middle of the first thing on screen with this text.
 tap() {
-  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  timeout 15 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || {
+    fail "Could not inspect the emulator screen"; return 1
+  }
+  adb shell cat /sdcard/ui.xml > shots/real-link.xml
   local at
-  at=$(adb shell cat /sdcard/ui.xml | python3 -c '
+  at=$(python3 -c '
 import re, sys
 found = re.findall(r"text=\"" + re.escape(sys.argv[1]) + r"\"[^>]*?bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", sys.stdin.read())
 if found:
     a, b, c, d = map(int, found[-1])
-    print((a + c) // 2, (b + d) // 2)' "$1")
+    print((a + c) // 2, (b + d) // 2)' "$1" < shots/real-link.xml)
   if [ -z "$at" ]; then fail "nothing on screen says \"$1\""; return 1; fi
   adb shell input tap $at
 }
@@ -60,6 +69,8 @@ adb shell settings put system screen_off_timeout 1800000
 adb shell wm size 720x1560
 adb shell wm density 240
 adb shell wm dismiss-keyguard
+# Complete the launcher's first-run work before benchmarking the app.
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME
 python3 -c 'import PIL' || pip install -q pillow
 sleep 10
 adb logcat -c
