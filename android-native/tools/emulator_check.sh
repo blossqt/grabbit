@@ -66,7 +66,7 @@ tap() {
   local at
   at=$(python3 -c '
 import re, sys
-found = re.findall(r"text=\"" + re.escape(sys.argv[1]) + r"\"[^>]*?bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", sys.stdin.read())
+found = re.findall(r"text=\"" + re.escape(sys.argv[1]) + r"\"[^>]*?bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", sys.stdin.read(), re.I)
 if found:
     a, b, c, d = map(int, found[-1])
     print((a + c) // 2, (b + d) // 2)' "$1" < shots/real-link.xml)
