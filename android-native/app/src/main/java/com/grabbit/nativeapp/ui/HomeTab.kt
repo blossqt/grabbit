@@ -388,23 +388,26 @@ private fun Story(shelf: Shelf, id: String, onShowDownloading: () -> Unit, modif
             .semantics { this.selected = selected },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            Modifier
-                .size(76.dp)
-                .clip(CircleShape)
-                .indication(interaction, LocalIndication.current)
-                .drawBehind {
-                    val line = 3.dp.toPx()
-                    val corner = Offset(line / 2, line / 2)
-                    val arc = Size(size.width - line, size.height - line)
-                    // The page's colour inside, so the gap stays clean over the flowers.
-                    drawCircle(scheme.surface)
-                    drawArc(track, 0f, 360f, false, corner, arc, style = Stroke(line))
-                    drawArc(tint, -90f, 360f * shown(), false, corner, arc, style = Stroke(line))
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Picture(face, Modifier.size(64.dp).clip(CircleShape), glyphSize = 24.dp)
+        Box {
+            Box(
+                Modifier
+                    .size(76.dp)
+                    .clip(CircleShape)
+                    .indication(interaction, LocalIndication.current)
+                    .drawBehind {
+                        val line = 3.dp.toPx()
+                        val corner = Offset(line / 2, line / 2)
+                        val arc = Size(size.width - line, size.height - line)
+                        // The page's colour inside, so the gap stays clean over the flowers.
+                        drawCircle(scheme.surface)
+                        drawArc(track, 0f, 360f, false, corner, arc, style = Stroke(line))
+                        drawArc(tint, -90f, 360f * shown(), false, corner, arc, style = Stroke(line))
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Picture(face, Modifier.size(64.dp).clip(CircleShape), glyphSize = 24.dp)
+            }
+            // Outside the circle's clip, which would cut its corner off.
             if (shelf.selecting) Tick(selected, Modifier.align(Alignment.TopEnd))
         }
         Text(
