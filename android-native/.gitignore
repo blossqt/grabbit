@@ -1,0 +1,7 @@
+generated/
+build/
+.gradle/
+.kotlin/
+local.properties
+*.keystore
+__pycache__/

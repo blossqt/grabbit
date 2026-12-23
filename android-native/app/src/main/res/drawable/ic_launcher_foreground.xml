@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 768 units across the 108dp layer, so the 512 of the original art fill the 72dp that show. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="768"
+    android:viewportHeight="768">
+    <group
+        android:translateX="128"
+        android:translateY="112">
+        <path
+            android:fillColor="#C2255C"
+            android:pathData="M224,144 A32,32 0 0 1 288,144 L288,240 L352,240 L256,368 L160,240 L224,240 Z" />
+        <path
+            android:fillColor="#C2255C"
+            android:pathData="M152,384 L360,384 A24,24 0 0 1 360,432 L152,432 A24,24 0 0 1 152,384 Z" />
+    </group>
+</vector>
