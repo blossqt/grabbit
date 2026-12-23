@@ -22,6 +22,15 @@ class SnapshotTest {
     private fun snapshot() = parseSnapshot(JSONObject(json))
 
     @Test
+    fun frameTimeAndFormatSurviveTheWire() {
+        val link = parseReadLink(JSONObject().put("duration", 65.75))
+        assertEquals(65.75, link.duration, 0.0)
+        val value = encodeChoice(Choice(type = "image", frameAt = 12.125, frameFormat = "jpg"))
+        assertEquals(12.125, value.getDouble("frame_at"), 0.0)
+        assertEquals("jpg", value.getString("frame_format"))
+    }
+
+    @Test
     fun readsASnapshot() {
         val s = snapshot()
         assertTrue(s.running)

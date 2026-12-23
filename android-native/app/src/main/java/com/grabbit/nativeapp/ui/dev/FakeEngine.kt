@@ -245,7 +245,8 @@ class FakeEngine(private val pictures: List<String> = emptyList()) : Engine {
             else -> read(url, "Northern lights over a frozen lake").copy(
                 about = "Example site · Sample channel · 3:25",
                 picture = picture(0),
-                types = listOf(Option("video", "Video"), Option("audio", "Audio"), Option("gif", "GIF")),
+                types = listOf(Option("video", "Video"), Option("audio", "Audio"), Option("gif", "GIF"), Option("image", "Frame")),
+                duration = 205.0,
                 type = "video",
                 qualities = listOf(
                     Option("best", "Source (1080p)"), Option("720", "720p"),
@@ -261,6 +262,11 @@ class FakeEngine(private val pictures: List<String> = emptyList()) : Engine {
             )
         }
     }
+
+    override suspend fun preview(link: ReadLink, at: Double): ByteArray? =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (pictures.isEmpty()) null else File(pictures[at.toInt() % pictures.size]).readBytes()
+        }
 
     private fun picture(number: Int) =
         if (pictures.isEmpty()) null else Picture(pictures[number % pictures.size])

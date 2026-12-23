@@ -56,7 +56,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.grabbit.nativeapp.BuildConfig
 import com.grabbit.nativeapp.engine.Engine
 import com.grabbit.nativeapp.engine.EngineException
 import com.grabbit.nativeapp.engine.Option
@@ -220,13 +219,7 @@ fun SettingsTab(
             }
         }
 
-        Text(
-            "Grabbit ${BuildConfig.VERSION_NAME}",
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center,
-        )
+        Group("About") { TrialUpdates() }
     }
 
     val choosing = if (open == LOOK) lookPreference else preferences?.firstOrNull { it.key == open }

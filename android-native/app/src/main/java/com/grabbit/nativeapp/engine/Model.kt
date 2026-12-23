@@ -103,6 +103,7 @@ data class ReadLink(
     val gifNote: String,
     /** More than one only for a post or a playlist. */
     val pieces: List<Piece>,
+    val duration: Double = 0.0,
 )
 
 /** type is one of ReadLink.types' keys ('' when it offered none). */
@@ -115,6 +116,8 @@ data class Choice(
     /** The places ticked, or null for everything. */
     val pieces: List<Int>? = null,
     val asFile: Boolean = false,
+    val frameAt: Double = 0.0,
+    val frameFormat: String = "png",
 )
 
 /**
@@ -138,6 +141,7 @@ interface Engine {
 
     /** Reads a link; throws EngineException, and stops waiting when cancelled. */
     suspend fun read(url: String): ReadLink
+    suspend fun preview(link: ReadLink, at: Double): ByteArray? = null
     /** Queues what was read. Returns at once; the list shows it a moment later. */
     fun download(link: ReadLink, choice: Choice)
     /** A read link that will not be downloaded. */

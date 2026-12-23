@@ -16,7 +16,9 @@ import kotlinx.coroutines.launch
 
 /** What has been chosen for one read link; kept with it so a rotation loses nothing. */
 @Stable
-class ChoiceState(val link: ReadLink) {
+class ChoiceState(val link: ReadLink, val engine: Engine? = null) {
+    var frameAt by mutableStateOf(0.0)
+    var frameFormat by mutableStateOf("png")
     var type by mutableStateOf(link.type.ifEmpty { link.types.firstOrNull()?.key.orEmpty() })
     var quality by mutableStateOf(link.quality.ifEmpty { link.qualities.firstOrNull()?.key.orEmpty() })
     var container by mutableStateOf(link.container.ifEmpty { link.containers.firstOrNull()?.key.orEmpty() })
@@ -34,6 +36,8 @@ class ChoiceState(val link: ReadLink) {
             container = if (offered) container else "",
             audio = if (offered) audio else "",
             pieces = if (some) ticked.sorted() else null,
+            frameAt = if (type == "image") frameAt else 0.0,
+            frameFormat = frameFormat,
         )
     }
 }
@@ -91,7 +95,7 @@ class LinkViewModel(private val saved: SavedStateHandle) : ViewModel() {
             saved[OPEN] = url
             state = LinkState.Reading(url)
             state = try {
-                LinkState.Read(url, ChoiceState(engine.read(url)))
+                LinkState.Read(url, ChoiceState(engine.read(url), engine))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

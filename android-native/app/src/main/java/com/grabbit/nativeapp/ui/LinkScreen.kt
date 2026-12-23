@@ -257,7 +257,7 @@ private fun Offer(choices: ChoiceState, modifier: Modifier) {
     ) {
         item(key = "head", span = { GridItemSpan(maxLineSpan) }, contentType = "head") {
             Column {
-                if (!grid) Preview(link, Modifier.align(Alignment.CenterHorizontally))
+                if (!grid && choices.type != "image") Preview(link, Modifier.align(Alignment.CenterHorizontally))
                 Text(
                     link.title,
                     Modifier.padding(start = 6.dp, top = 18.dp, end = 6.dp),
@@ -404,6 +404,7 @@ private fun Details(choices: ChoiceState, onAsk: (String) -> Unit) {
                 Quiet(note, Modifier.padding(start = 6.dp, top = 20.dp, end = 6.dp))
             }
         }
+        "image" -> Pane { FramePicker(choices) }
         "gif" -> if (link.gifNote.isNotEmpty()) {
             Quiet(link.gifNote, Modifier.padding(start = 6.dp, top = 20.dp, end = 6.dp))
         }

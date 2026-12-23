@@ -184,6 +184,7 @@ internal fun parseReadLink(json: JSONObject): ReadLink = ReadLink(
     audioChoice = json.text("audio_choice"),
     audioNotes = strings(json.optJSONObject("audio_notes")),
     gifNote = json.text("gif_note"),
+    duration = json.optDouble("duration", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0,
     pieces = json.optJSONArray("pieces").objects {
         Piece(
             place = it.optInt("place"),
@@ -214,3 +215,5 @@ internal fun encodeChoice(choice: Choice): JSONObject = JSONObject()
     // put(key, null) would drop the key; Python expects a null.
     .put("pieces", choice.pieces?.let { JSONArray(it) } ?: JSONObject.NULL)
     .put("as_file", choice.asFile)
+    .put("frame_at", choice.frameAt)
+    .put("frame_format", choice.frameFormat)

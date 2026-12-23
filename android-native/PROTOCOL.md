@@ -35,7 +35,10 @@ link uses a connection of its own; closing it means the answer is no longer want
   types:[[key,label]],type,qualities:[[key,label]],quality,containers:[[key,label]],container,
   audio:[[key,label]],audio_choice,audio_notes:{key:text},gif_note,
   pieces:[{place,kind:"video|photo|file",picture:{url,headers}|null,seconds}]}`
-- `choose` `{read:id, choice:{type,quality,container,audio,pieces:[place]|null,as_file:b}, token:s}`: true.
+  A single video with a known end may offer type `image` and its `duration` in seconds.
+- `preview` `{read:id, at:seconds}` returns a base64 JPEG for a time in [0, duration).
+- `choose` `{read:id, choice:{type,quality,container,audio,pieces:[place]|null,as_file:b,frame_at,frame_format}, token:s}`: true.
+  For `image`, frame_at uses the same seconds as preview and frame_format is png or jpg.
   `token` is new for each tap; a request sent again after a lost line carries the same one, and Python,
   which remembers the last 50 it has done, answers true without adding it twice.
 - `forget` `{read:id}`: true

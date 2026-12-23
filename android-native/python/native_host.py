@@ -7,7 +7,9 @@ DownloadService's static methods did through pyjnius goes down a pipe instead
 (Bridge), since Python here is a program of its own and not part of the app.
 """
 
+import base64
 import json
+import math
 import logging
 import os
 import queue
@@ -37,9 +39,6 @@ HELLO_LONGEST = 4096
 # Events waiting for an app that has stopped reading; past this they are dropped.
 EVENTS_KEPT = 1000
 
-# What the choose page offers (grabbit_mobile/ui/choose.py, which cannot be
-# imported here: it brings Kivy). A frame of a video needs a scrubber the app
-# does not have yet, so 'image' is left out of the types.
 TYPES = [('video', 'Video'), ('audio', 'Audio'), ('gif', 'GIF')]
 CONTAINERS = [('mp4', 'MP4'), ('mkv', 'MKV'), ('any', 'Original')]
 AUDIO = [(f'audio_{value}', label.split(' (')[0] if value != 'best' else 'Original')
@@ -194,6 +193,9 @@ class NativeHost(host_mod.Host):
         self._reads = OrderedDict()             # id -> Analysis, oldest first
         self._reading = 0
         self._reads_lock = threading.Lock()
+        self._preview_lock = threading.Lock()
+        self._preview_stream = (None, None)
+        self._preview_number = 0
         self._chosen = deque(maxlen=TOKENS_KEPT)      # tokens of the "choose"s done
         self._choosing = threading.Lock()
         self.aria2 = None                       # its process, once told to stop
@@ -231,7 +233,7 @@ class NativeHost(host_mod.Host):
                 return
 
     def tick(self):
-        if self._reading:
+        if self._reading or self._preview_lock.locked():
             self.asked = self.clock()           # a slow link is still somebody asking
         super().tick()
         if self.stopping:
@@ -248,12 +250,17 @@ class NativeHost(host_mod.Host):
         op = request.get('op')
         if op == 'read':
             return self.read(str(request.get('url') or ''))
+        if op == 'preview':
+            return self.preview(str(request.get('read')), request.get('at'))
         if op == 'choose':
             return self.choose(str(request.get('read')), request.get('choice') or {},
                                str(request.get('token') or ''))
         if op == 'forget':
             with self._reads_lock:
-                self._reads.pop(str(request.get('read')), None)
+                read_id = str(request.get('read'))
+                self._reads.pop(read_id, None)
+                if self._preview_stream[0] == read_id:
+                    self._preview_stream = (None, None)
             return True
         if op == 'files':
             task = self.engine.store.get(str(request.get('task')))
@@ -311,6 +318,38 @@ class NativeHost(host_mod.Host):
             'tasks': [row(task) for task in self.engine.store],
         }
 
+    def preview(self, read_id, at):
+        # Keep the stream URL and site headers in Python. Scrubbing does not
+        # occupy the control connection that carries pause, resume or remove.
+        from grabbit import frames
+        with self._reads_lock:
+            self._preview_number += 1
+            number = self._preview_number
+        with self._preview_lock:
+            with self._reads_lock:
+                if number != self._preview_number:
+                    return None
+                analysis = self._reads.get(read_id)
+            if analysis is None:
+                raise ValueError('Read the link again to preview it.')
+            offered = _offered(analysis, self.settings)
+            seconds = frame_time(offered, at)
+            last, stream = self._preview_stream
+            if last != read_id:
+                item = media_items(analysis)[0]
+                stream = frames.find_stream(item.url or analysis.url, self.settings)
+                with self._reads_lock:
+                    if read_id not in self._reads:
+                        return None
+                    self._preview_stream = (read_id, stream)
+                    if number != self._preview_number:
+                        return None
+            try:
+                return base64.b64encode(frames.preview(stream, seconds)).decode('ascii')
+            except frames.FrameError:
+                self._preview_stream = (None, None)
+                raise
+
     def read(self, url: str) -> dict:
         done = threading.Event()
         found = []
@@ -358,6 +397,10 @@ class NativeHost(host_mod.Host):
             raise ValueError('The download engine is not running')
         remember(self.settings, chosen)
         self.engine.add_analysis(analysis, chosen)
+        with self._reads_lock:
+            self._reads.pop(read_id, None)
+            if self._preview_stream[0] == read_id:
+                self._preview_stream = (None, None)
 
 
 class _Conversation(host_mod._Conversation):
@@ -583,6 +626,10 @@ def _offered(analysis, settings) -> dict:
     if single and not audio_only:
         # Nothing to hear: no audio. A GIF kept as a video: a GIF first.
         allowed = [t[0] for t in choices.types(source)]
+        duration = float(items[0].duration or 0)
+        if 'image' in allowed and math.isfinite(duration) and duration > 0:
+            offered['duration'] = duration
+            types = [*types, ('image', 'Frame')]
         types = sorted((t for t in types if t[0] in allowed), key=lambda t: allowed.index(t[0]))
         kind = choices.first_type(source, kind)
     keys = [t[0] for t in types]
@@ -648,6 +695,14 @@ def describe(analysis, settings) -> dict:
     }
 
 
+def frame_time(offered, at):
+    duration = offered.get('duration', 0)
+    seconds = float(at or 0)
+    if not 0 <= seconds < duration:
+        raise ValueError('Choose a time inside the video.')
+    return seconds
+
+
 def how(analysis, settings, choice: dict) -> dict:
     """What the app chose, in the terms engine.add_analysis takes. Anything
     not on offer falls back to where the choice started."""
@@ -675,6 +730,9 @@ def how(analysis, settings, choice: dict) -> dict:
             sound = source.sound(audio[len('audio_'):]) if source else None
             if sound and sound.id:               # the very one the page named
                 chosen['audio_format'] = sound.id
+        elif kind == 'image':
+            chosen = {'quality': 'frame', 'frame_at': frame_time(offered, choice.get('frame_at')),
+                      'frame_format': 'jpg' if choice.get('frame_format') == 'jpg' else 'png'}
         else:
             chosen = {'quality': 'gif', 'container': container}
     places = [place for place, _ in _grid(analysis)]
@@ -688,7 +746,7 @@ def how(analysis, settings, choice: dict) -> dict:
 
 def remember(settings, chosen: dict) -> None:
     """For next time, as ChoosePage.confirm does."""
-    if chosen.get('quality'):
+    if chosen.get('quality') and chosen['quality'] != 'frame':
         settings.video_quality = chosen['quality']
     if chosen.get('container'):
         settings.video_container = chosen['container']

@@ -179,6 +179,19 @@ class ScreensTest {
     }
 
     @Test
+    fun aFrameCanBeSavedEvenWhenPreviewIsUnavailable() {
+        val chosen = mutableListOf<Choice>()
+        showLink(video.copy(type = "image", types = listOf(Option("image", "Frame")), duration = 65.0), chosen)
+        screen.onNodeWithTag("frame-time").assertExists()
+        screen.onNodeWithText("JPG").performScrollTo().performClick()
+        screen.onNodeWithTag("confirm").performClick()
+        screen.runOnIdle {
+            assertEquals("image", chosen.single().type)
+            assertEquals("jpg", chosen.single().frameFormat)
+        }
+    }
+
+    @Test
     fun linkPagePassesTheChoicePicked() {
         val chosen = mutableListOf<Choice>()
         showLink(video, chosen)

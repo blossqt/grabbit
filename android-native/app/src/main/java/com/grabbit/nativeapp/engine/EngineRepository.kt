@@ -131,6 +131,16 @@ class EngineRepository private constructor(private val app: Context) : Engine {
         return link
     }
 
+    override suspend fun preview(link: ReadLink, at: Double): ByteArray? = withContext(Dispatchers.IO) {
+        val info = reads[link] ?: return@withContext null
+        connectWhenUp().use { client ->
+            if (client.boot != info.boot) return@use null
+            val args = JSONObject().put("read", info.id).put("at", at)
+            val jpeg = client.call("preview", args) as? String ?: return@use null
+            android.util.Base64.decode(jpeg, android.util.Base64.DEFAULT)
+        }
+    }
+
     override fun download(link: ReadLink, choice: Choice) {
         // Now, from the tap, while Android still allows it.
         val title = link.title.ifEmpty { "Download" }

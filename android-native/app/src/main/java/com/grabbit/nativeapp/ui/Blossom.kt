@@ -64,8 +64,7 @@ internal class BloomFile(private val data: ByteArray) {
     }
 
     /** Frame n as ARGB pixels, written into pixels. */
-    fun read(n: Int, dark: Boolean, pixels: IntArray) {
-        val raw = ByteArray(2 + 8 * 256 + width * height)
+    fun read(n: Int, dark: Boolean, pixels: IntArray, raw: ByteArray, colours: IntArray) {
         val inflater = Inflater()
         val length = try {
             inflater.setInput(data, starts[n], starts[n + 1] - starts[n])
@@ -83,7 +82,8 @@ internal class BloomFile(private val data: ByteArray) {
         val count = buffer.getShort(0).toInt() and 0xFFFF
         val start = 2 + 8 * count
         require(length == start + width * height) { "a frame of $length bytes" }
-        val colours = IntArray(count) { buffer.getInt((if (dark) 2 else 2 + 4 * count) + 4 * it) }
+        val offset = if (dark) 2 else 2 + 4 * count
+        for (i in 0 until count) colours[i] = buffer.getInt(offset + 4 * i)
         for (i in pixels.indices) pixels[i] = colours[raw[start + i].toInt() and 0xFF]
     }
 }
@@ -108,14 +108,18 @@ fun Blossom(modifier: Modifier = Modifier, moving: () -> Boolean = { true }) {
 
     LaunchedEffect(dark, owner) {
         val file = withContext(Dispatchers.IO) { Flowers.get(context) } ?: return@LaunchedEffect
+        // Per player: adjacent pager tabs may decode concurrently. Reuse the
+        // index buffer and palette without sharing writable data between tabs.
         val pixels = IntArray(file.width * file.height)
+        val raw = ByteArray(2 + 8 * 256 + pixels.size)
+        val colours = IntArray(256)
         val pair = Array(2) { Bitmap.createBitmap(file.width, file.height, Bitmap.Config.ARGB_8888) }
         var turn = 0
         suspend fun show(n: Int) {
             val next = pair[turn]
             turn = 1 - turn
             withContext(Dispatchers.Default) {
-                file.read(n, dark, pixels)
+                file.read(n, dark, pixels, raw, colours)
                 next.setPixels(pixels, 0, file.width, 0, 0, file.width, file.height)
             }
             shown = next.asImageBitmap().also { Flowers.last[dark] = it }

@@ -555,8 +555,29 @@ def check_descriptions():
                      duration=65, heights=[1080, 720, 360], info={'formats': formats})
     one = analysis(a.KIND_MEDIA, [item], title='Clip', site='Site', uploader='Someone')
     d = nh.describe(one, settings)
-    check('video: types without a frame picture',
-          [k for k, _ in d['types']] == ['video', 'audio', 'gif'] and d['type'] == 'video', d)
+    check('video: frame selection', d['duration'] == 65 and nh.how(one, settings, {
+        'type': 'image', 'frame_at': 12.5, 'frame_format': 'jpg'
+    }) == {'quality': 'frame', 'frame_at': 12.5, 'frame_format': 'jpg'})
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    from grabbit import frames
+    host = SimpleNamespace(_reads={'1': one}, settings=settings, _preview_number=0,
+                           _preview_lock=threading.Lock(), _reads_lock=threading.Lock(),
+                           _preview_stream=(None, None))
+    with patch.object(frames, 'find_stream', return_value='stream') as find, \
+            patch.object(frames, 'preview', return_value=b'jpeg') as preview:
+        nh.NativeHost.preview(host, '1', 1.0)
+        check('preview reuses the stream', nh.NativeHost.preview(host, '1', 12.5) == 'anBlZw=='
+              and find.call_count == 1)
+        preview.assert_called_with('stream', 12.5)
+    for bad in (-1, 65, float('nan')):
+        try:
+            nh.how(one, settings, {'type': 'image', 'frame_at': bad})
+        except ValueError:
+            continue
+        raise AssertionError('invalid frame time accepted')
+    check('video: types with a frame picture',
+          [k for k, _ in d['types']] == ['video', 'audio', 'gif', 'image'] and d['type'] == 'video', d)
     check('video: the source first, not offered twice',
           d['qualities'] == [('best', 'Source (1080p)'), ('720', '720p'), ('360', '360p')]
           and d['quality'] == 'best', d['qualities'])
@@ -575,7 +596,7 @@ def check_descriptions():
           and nh.how(one, settings, {'type': 'audio', 'audio': 'audio_m4a'})
           == {'quality': 'audio_m4a', 'container': 'mp4', 'audio_format': '140'}
           and nh.how(one, settings, {'type': 'gif'})['quality'] == 'gif'
-          and nh.how(one, settings, {'type': 'image', 'quality': '999'})
+          and nh.how(one, settings, {'type': 'unknown', 'quality': '999'})
           == {'quality': 'best', 'container': 'mp4'})
     saved = Settings()
     nh.remember(saved, {'quality': '720', 'container': 'mkv'})
