@@ -1,0 +1,2 @@
+Lcom/grabbit/nativeapp/**;
+HSPLcom/grabbit/nativeapp/**->**(**)**

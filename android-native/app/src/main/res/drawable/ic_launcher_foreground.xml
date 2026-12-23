@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A cherry flower with the download arrow at its heart: not to be taken for the other Grabbit's icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="768"
+    android:viewportHeight="768">
+    <path android:fillColor="#FFD1DC" android:pathData="M384.0,344.0 C295.4,288.9 247.5,192.7 355.2,163.9 L384.0,188.0 L412.8,163.9 C520.5,192.7 472.6,288.9 384.0,344.0 Z" />
+    <path android:fillColor="#FFD1DC" android:pathData="M422.0,371.6 C447.1,270.3 523.7,195.0 584.5,288.6 L570.4,323.4 L602.2,343.3 C608.1,454.8 501.8,438.9 422.0,371.6 Z" />
+    <path android:fillColor="#FFD1DC" android:pathData="M407.5,416.4 C511.6,408.9 606.9,458.5 536.7,545.2 L499.2,542.6 L490.1,579.0 C386.0,619.0 368.2,513.0 407.5,416.4 Z" />
+    <path android:fillColor="#FFD1DC" android:pathData="M360.5,416.4 C399.8,513.0 382.0,619.0 277.9,579.0 L268.8,542.6 L231.3,545.2 C161.1,458.5 256.4,408.9 360.5,416.4 Z" />
+    <path android:fillColor="#FFD1DC" android:pathData="M346.0,371.6 C266.2,438.9 159.9,454.8 165.8,343.3 L197.6,323.4 L183.5,288.6 C244.3,195.0 320.9,270.3 346.0,371.6 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M384,284 A100,100 0 1 1 383.9,284 Z" />
+    <path android:fillColor="#C2255C" android:pathData="M364,300 A20,20 0 0 1 404,300 L404,376 L446,376 L384,452 L322,376 L364,376 Z" />
+</vector>
