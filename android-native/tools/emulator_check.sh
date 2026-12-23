@@ -96,7 +96,15 @@ adb uninstall $APP
 
 say 'the real downloader'
 mkdir -p served && head -c 30000000 /dev/urandom > served/sample.bin
-(cd served && python3 -m http.server 8099 >/dev/null 2>&1 &)
+# No background shell may retain the CI runner's output pipes. Stop the
+# fixture server even on an interrupted run.
+python3 -m http.server 8099 --directory served </dev/null >/dev/null 2>&1 &
+server=$!
+stop_server() {
+  kill "$server" 2>/dev/null || true
+  wait "$server" 2>/dev/null || true
+}
+trap stop_server EXIT
 adb install -r "$(apk release)" || fail 'the release build does not install'
 adb shell pm grant $APP android.permission.POST_NOTIFICATIONS
 adb shell appops set $APP MANAGE_EXTERNAL_STORAGE allow
@@ -117,6 +125,9 @@ expected=$(sha256sum served/sample.bin | cut -d' ' -f1)
 got=$(adb shell sha256sum /sdcard/Download/Grabbit/sample.bin | cut -d' ' -f1)
 if [ "$expected" = "$got" ]; then echo 'the file arrived whole'; else fail "the file did not arrive ($got)"; fi
 
+stop_server
+trap - EXIT
+
 say 'reopening: the list is there at once, and swiping away ends nothing under way'
 adb shell am force-stop $APP; sleep 2
 adb shell am start -W -n $MAIN | grep TotalTime
@@ -127,7 +138,7 @@ adb uninstall $APP
 
 say 'the screen tests'
 adb install -r "$(apk debug)" && adb install -r "$(apk androidTest)" || fail 'the test build does not install'
-adb shell am instrument -w "$APP.test/androidx.test.runner.AndroidJUnitRunner" | tee shots/tests.txt | tail -80
+timeout 300 adb shell am instrument -w "$APP.test/androidx.test.runner.AndroidJUnitRunner" | tee shots/tests.txt | tail -80
 grep -q '^OK (' shots/tests.txt || fail 'a screen test'
 
 [ $failed = 0 ] && echo 'EMULATOR CHECK PASSED'
