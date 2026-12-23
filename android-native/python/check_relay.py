@@ -453,8 +453,10 @@ def check_web(web):
         check('an empty file arrives', status['status'] == 'complete', status)
 
         def change(route, handler):
-            if len(route.asked) == 4:
-                route.data, route.etag = os.urandom(len(route.data)), '"two"'
+            with handler.server.lock:           # once, however many ask together; the name first,
+                if len(route.asked) >= 4 and route.etag != '"two"':     # or old would name new
+                    route.etag = '"two"'
+                    route.data = os.urandom(len(route.data))
 
         web.add('/changing.bin', big, hook=change)
         task = phone.done(phone.add(web.url + '/changing.bin'))
