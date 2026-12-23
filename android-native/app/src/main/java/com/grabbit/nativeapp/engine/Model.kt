@@ -117,6 +117,22 @@ data class Choice(
     val asFile: Boolean = false,
 )
 
+/**
+ * One setting of the downloader's. A switch when options is empty (value "true" or "false"),
+ * otherwise one of the options' keys. The words come from Python (native_host.py).
+ */
+@Immutable
+data class Preference(
+    val key: String,
+    /** The heading it goes under; settings of one group follow each other. */
+    val group: String,
+    val title: String,
+    /** A line under the title, or "". */
+    val note: String,
+    val options: List<Option>,
+    val value: String,
+)
+
 interface Engine {
     val home: StateFlow<Home>
 
@@ -136,6 +152,11 @@ interface Engine {
     /** Android's share sheet with the files of these finished downloads. */
     fun share(ids: Collection<String>)
     fun dismissMessage(number: Long)
+
+    /** The downloader's settings as they are now; throws EngineException. */
+    suspend fun settings(): List<Preference>
+    /** Changes one and answers with all of them as they then are; throws EngineException. */
+    suspend fun set(key: String, value: String): List<Preference>
 }
 
 class EngineException(message: String) : Exception(message)

@@ -1,10 +1,8 @@
 package com.grabbit.nativeapp
 
+import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
@@ -12,8 +10,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.grabbit.nativeapp.engine.Choice
 import com.grabbit.nativeapp.engine.Download
@@ -23,11 +24,17 @@ import com.grabbit.nativeapp.engine.Kind
 import com.grabbit.nativeapp.engine.Link
 import com.grabbit.nativeapp.engine.Option
 import com.grabbit.nativeapp.engine.Piece
+import com.grabbit.nativeapp.engine.Preference
 import com.grabbit.nativeapp.engine.ReadLink
 import com.grabbit.nativeapp.engine.State
 import com.grabbit.nativeapp.ui.ChoiceState
+import com.grabbit.nativeapp.ui.DOWNLOADING
+import com.grabbit.nativeapp.ui.GrabbitRoot
+import com.grabbit.nativeapp.ui.HOME
+import com.grabbit.nativeapp.ui.SEARCH
+import com.grabbit.nativeapp.ui.SETTINGS
 import com.grabbit.nativeapp.ui.HanamiTheme
-import com.grabbit.nativeapp.ui.HomeScreen
+import com.grabbit.nativeapp.ui.LinkViewModel
 import com.grabbit.nativeapp.ui.LinkScreen
 import com.grabbit.nativeapp.ui.LinkState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,68 +57,84 @@ class ScreensTest {
         ),
     )
 
-    private fun showHome(engine: RecordingEngine = this.engine) = screen.setContent {
+    private var typed = ""
+
+    private fun show(engine: RecordingEngine = this.engine, tab: Int = HOME) = screen.setContent {
         HanamiTheme {
-            HomeScreen(
-                home = { engine.home.value },
+            GrabbitRoot(
                 engine = engine,
-                linkText = { "" },
-                onLinkText = {},
-                onSubmitLink = {},
+                links = remember { LinkViewModel(SavedStateHandle()) },
+                onSubmitLink = { typed = it },
+                onQueued = {},
+                initialTab = tab,
             )
         }
     }
 
     private fun card(id: String) = screen.onNodeWithTag("card:$id")
 
-    private fun removeButton(id: String) =
-        screen.onNode(hasContentDescription("Remove") and hasAnyAncestor(hasTestTag("card:$id")))
-
     @Test
-    fun tappingAPausedRowResumesIt() {
-        showHome()
+    fun tappingAPausedOneResumesIt() {
+        show(tab = DOWNLOADING)
         card("paused").performClick()
         screen.runOnIdle { assertEquals(listOf(listOf("paused")), engine.resumed) }
     }
 
     @Test
-    fun tappingAFinishedRowOpensIt() {
-        showHome()
+    fun tappingAFinishedOneOpensIt() {
+        show()
         card("done").performClick()
         screen.runOnIdle { assertEquals(listOf("done"), engine.opened) }
     }
 
     @Test
-    fun filtersFilter() {
-        showHome()
-        screen.onNodeWithTag("status:paused").performScrollTo().performClick()
-        card("paused").assertExists()
-        card("busy").assertDoesNotExist()
+    fun theTabsLeadSomewhere() {
+        show()
+        screen.onNodeWithTag("tab:$DOWNLOADING").performClick()
+        card("busy").assertExists()
         card("done").assertDoesNotExist()
+        screen.onNodeWithTag("tab:$SETTINGS").performClick()
+        screen.onNodeWithText("Follow the phone").assertExists()
+        screen.onNodeWithTag("pref:wifi_only").performScrollTo().performClick()
+        screen.runOnIdle { assertEquals(listOf("wifi_only" to "true"), engine.changed) }
     }
 
     @Test
-    fun longPressSelects() {
-        showHome()
-        card("paused").performTouchInput { longClick() }
+    fun searchFinds() {
+        show(tab = SEARCH)
+        screen.onNodeWithTag("search").performTextInput("one")
+        card("done").assertExists()
+        card("busy").assertDoesNotExist()
+    }
+
+    @Test
+    fun holdingOpensItsSheetAndSelects() {
+        show()
+        card("done").performTouchInput { longClick() }
+        screen.onNodeWithTag("sheet").assertExists()
+        screen.onNodeWithText("Select").performClick()
         screen.onNodeWithText("1 selected").assertExists()
-        card("busy").performClick()
-        screen.onNodeWithText("2 selected").assertExists()
-        screen.runOnIdle { assertEquals(emptyList<List<String>>(), engine.resumed) }
+        card("done").performClick()
+        screen.onNodeWithText("1 selected").assertDoesNotExist()
+        screen.runOnIdle { assertEquals(emptyList<String>(), engine.opened) }
+    }
+
+    private fun removeDone() {
+        show()
+        card("done").performTouchInput { longClick() }
+        screen.onNodeWithText("Remove").performClick()
     }
 
     @Test
     fun removingCanDeleteTheFile() {
-        showHome()
-        removeButton("done").performClick()
+        removeDone()
         screen.onNodeWithText("Delete it too").performClick()
         screen.runOnIdle { assertEquals(listOf(listOf("done") to true), engine.removed) }
     }
 
     @Test
     fun removingCanKeepTheFile() {
-        showHome()
-        removeButton("done").performClick()
+        removeDone()
         screen.onNodeWithText("Keep the file").performClick()
         screen.runOnIdle { assertEquals(listOf(listOf("done") to false), engine.removed) }
     }
@@ -119,9 +142,9 @@ class ScreensTest {
     @Test
     fun aFailureIsShownOverSeveralLines() {
         val why = "The site said no. ".repeat(12)
-        showHome(RecordingEngine(listOf(download("broken", State.ERROR).copy(error = why))))
+        show(RecordingEngine(listOf(download("broken", State.ERROR).copy(error = why))), DOWNLOADING)
         val layout = mutableListOf<TextLayoutResult>()
-        screen.onNodeWithText("Failed", substring = true, useUnmergedTree = true)
+        screen.onNodeWithText("The site said no", substring = true, useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
         screen.runOnIdle { assertTrue(layout.single().lineCount > 1) }
     }
@@ -130,10 +153,19 @@ class ScreensTest {
     fun nothingIsCalledEmptyWhileStarting() {
         val starting = RecordingEngine(emptyList())
         starting.home.value = Home(link = Link.STARTING)
-        showHome(starting)
-        screen.onNodeWithText("Nothing to download yet").assertDoesNotExist()
+        show(starting)
+        screen.onNodeWithText("Nothing here yet").assertDoesNotExist()
         screen.runOnIdle { starting.home.value = Home(link = Link.READY) }
-        screen.onNodeWithText("Nothing to download yet").assertExists()
+        screen.onNodeWithText("Nothing here yet").assertExists()
+    }
+
+    @Test
+    fun aTypedLinkIsHandedOver() {
+        show()
+        screen.onNodeWithTag("add").performClick()
+        screen.onNodeWithTag("link").performTextReplacement("https://example.com/a")
+        screen.onNodeWithTag("continue").performClick()
+        screen.waitUntil(5_000) { typed == "https://example.com/a" }
     }
 
     @Test
@@ -141,8 +173,10 @@ class ScreensTest {
         val chosen = mutableListOf<Choice>()
         showLink(video, chosen)
         screen.onNodeWithText("Quality").assertExists()
-        screen.onNodeWithText("720p").performScrollTo().performClick()
-        screen.onNodeWithText("MKV").performScrollTo().performClick()
+        screen.onNodeWithTag("row:quality").performScrollTo().performClick()
+        screen.onNodeWithTag("option:720").performClick()
+        screen.onNodeWithTag("row:container").performScrollTo().performClick()
+        screen.onNodeWithTag("option:mkv").performClick()
         screen.onNodeWithTag("confirm").performClick()
         screen.runOnIdle {
             assertEquals(listOf(Choice("video", "720", "mkv", "audio_mp3")), chosen)
@@ -197,10 +231,10 @@ private val video = plain.copy(
 private val post = plain.copy(pieces = List(3) { Piece(it, Kind.PHOTO, null, 0.0) })
 
 private fun download(id: String, state: State) = Download(
-    id = id, name = "File $id", kind = Kind.FILE, state = state, status = state.wire,
+    id = id, name = if (id == "done") "File one" else "File $id", kind = Kind.FILE, state = state, status = state.wire,
     progress = if (state == State.COMPLETED) 1f else 0.5f, done = 50, total = 100,
     downSpeed = 0, upSpeed = 0, eta = 0, seeds = 0, connections = 0,
-    finished = state == State.COMPLETED, error = "", thumbnail = "", addedAt = 0.0,
+    finished = state == State.COMPLETED, error = "", thumbnail = "", addedAt = System.currentTimeMillis() / 1000.0,
 )
 
 /** Remembers what the screens asked for, and changes nothing. */
@@ -225,4 +259,14 @@ private class RecordingEngine(downloads: List<Download>) : Engine {
     }
     override fun share(ids: Collection<String>) = Unit
     override fun dismissMessage(number: Long) = Unit
+
+    val changed = mutableListOf<Pair<String, String>>()
+    private var wifi = "false"
+    override suspend fun settings() =
+        listOf(Preference("wifi_only", "Downloads", "Wi-Fi only", "", emptyList(), wifi))
+    override suspend fun set(key: String, value: String): List<Preference> {
+        changed += key to value
+        wifi = value
+        return settings()
+    }
 }

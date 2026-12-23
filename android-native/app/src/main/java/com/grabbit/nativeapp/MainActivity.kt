@@ -30,19 +30,27 @@ import com.grabbit.nativeapp.engine.linkIn
 import com.grabbit.nativeapp.engine.notificationPermission
 import com.grabbit.nativeapp.engine.storagePermission
 import com.grabbit.nativeapp.engine.takeLink
+import com.grabbit.nativeapp.ui.DOWNLOADING
+import com.grabbit.nativeapp.ui.HOME
 import com.grabbit.nativeapp.ui.LinkViewModel
+import com.grabbit.nativeapp.ui.Phone
+import com.grabbit.nativeapp.ui.SEARCH
+import com.grabbit.nativeapp.ui.SETTINGS
 import com.grabbit.nativeapp.ui.dev.FakeEngine
 import com.grabbit.nativeapp.ui.dev.demoPictures
 
 private const val ASKED_NOTIFICATIONS = "asked-notifications"
 private const val ASKED_STORAGE = "asked-storage"
 private const val FILES_DISMISSED = "files-card-dismissed"
+private const val LOOK = "look"
 
 class MainActivity : ComponentActivity() {
     private val links: LinkViewModel by viewModels()
     private lateinit var engine: Engine
     private var demo = false
-    private var showFilesCard by mutableStateOf(false)
+    private var needsFileAccess by mutableStateOf(false)
+    private var filesDismissed by mutableStateOf(false)
+    private var look by mutableStateOf("system")
 
     // Downloads carry on whatever the answers are, so neither is looked at here.
     private val askPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -54,14 +62,22 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         demo = BuildConfig.DEMO && intent.getBooleanExtra("demo", false)
-        val dark: Boolean? =
-            if (demo && intent.hasExtra("dark")) intent.getBooleanExtra("dark", false) else null
-        drawEdgeToEdge(dark)
+        look = when {
+            demo && intent.hasExtra("dark") -> if (intent.getBooleanExtra("dark", false)) "dark" else "light"
+            else -> prefs.getString(LOOK, null) ?: "system"
+        }
+        drawEdgeToEdge(chosenDark())
         askForFastestScreen()
 
         engine = if (demo) fake() else EngineRepository.get(this)
 
         val screen = if (demo) intent.getStringExtra("screen") else null
+        val tab = when (screen) {
+            "search" -> SEARCH
+            "downloading" -> DOWNLOADING
+            "settings" -> SETTINGS
+            else -> HOME
+        }
         val selection = if (screen == "select") engine.home.value.downloads.take(2).map { it.id } else emptyList()
         // Only the first time: after a rotation the page is already in the view model, and after
         // Android has ended the process it reads the link that was open again.
@@ -85,13 +101,19 @@ class MainActivity : ComponentActivity() {
                 links = links,
                 onSubmitLink = { text -> links.open(engine, linkIn(text) ?: text.trim()) },
                 onQueued = { askForNotifications() },
-                dark = dark,
-                showFilesCard = showFilesCard,
-                onFilesSettings = { openFileSettings() },
-                onFilesDismiss = {
-                    prefs.edit().putBoolean(FILES_DISMISSED, true).apply()
-                    showFilesCard = false
-                },
+                dark = chosenDark(),
+                phone = Phone(
+                    look = look,
+                    onLook = ::choose,
+                    needsFileAccess = needsFileAccess,
+                    showFilesCard = needsFileAccess && !filesDismissed,
+                    onFileAccess = ::openFileSettings,
+                    onFilesDismiss = {
+                        prefs.edit().putBoolean(FILES_DISMISSED, true).apply()
+                        filesDismissed = true
+                    },
+                ),
+                initialTab = tab,
                 initialSelection = selection,
             )
         }
@@ -111,8 +133,21 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Looked at again here, as the answer is given on a screen of Android's own.
-        showFilesCard = !demo && !prefs.getBoolean(FILES_DISMISSED, false) &&
-            allFilesAccessIntent(this) != null && !hasAllFilesAccess()
+        filesDismissed = prefs.getBoolean(FILES_DISMISSED, false)
+        needsFileAccess = !demo && allFilesAccessIntent(this) != null && !hasAllFilesAccess()
+    }
+
+    /** null to follow the phone. */
+    private fun chosenDark(): Boolean? = when (look) {
+        "dark" -> true
+        "light" -> false
+        else -> null
+    }
+
+    private fun choose(wanted: String) {
+        look = wanted
+        if (!demo) prefs.edit().putString(LOOK, wanted).apply()
+        drawEdgeToEdge(chosenDark())
     }
 
     override fun onStop() {
@@ -143,10 +178,8 @@ class MainActivity : ComponentActivity() {
         }
         val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT, isDark)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        // A demo that forces light or dark has to repaint what the theme painted.
-        if (dark != null) {
-            window.setBackgroundDrawable(ColorDrawable(if (dark) 0xFF202127.toInt() else Color.WHITE))
-        }
+        // The theme painted the phone's own mode behind the page; the page's may be the other.
+        window.setBackgroundDrawable(ColorDrawable(if (isDark(resources)) 0xFF161619.toInt() else 0xFFE8E7EA.toInt()))
     }
 
     /** 120 Hz where the screen has it: asked for outright, as what is on now may soon drop. */

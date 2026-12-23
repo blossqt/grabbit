@@ -54,7 +54,7 @@ adb install -r "$(apk demo)" || fail 'the demo build does not install'
 adb shell pm grant $APP android.permission.POST_NOTIFICATIONS
 adb shell cmd package compile -m speed-profile -f $APP
 for dark in false true; do
-  for screen in home link post error select; do
+  for screen in home search downloading settings link post error select; do
     adb shell am force-stop $APP
     adb shell am start -W -n $MAIN --ez demo true --es screen $screen --ez dark $dark | grep -E 'TotalTime|Error'
     sleep 5

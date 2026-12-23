@@ -134,4 +134,39 @@ object Icons {
         moveTo(7f, 10.5f); lineTo(12f, 15.5f); lineTo(17f, 10.5f)
         line(5f, 20f, 19f, 20f)
     }
+    val Home = stroked("home") {
+        moveTo(4f, 11f); lineTo(12f, 4f); lineTo(20f, 11f); lineTo(20f, 20f); lineTo(14.5f, 20f)
+        lineTo(14.5f, 14f); lineTo(9.5f, 14f); lineTo(9.5f, 20f); lineTo(4f, 20f); close()
+    }
+    val Search = stroked("search") {
+        circle(11f, 11f, 6.5f)
+        line(16f, 16f, 20.5f, 20.5f)
+    }
+    val Plus = stroked("plus") {
+        line(12f, 5f, 12f, 19f)
+        line(5f, 12f, 19f, 12f)
+    }
+    val Settings = stroked("settings") {
+        circle(12f, 12f, 3.2f)
+        line(12f, 3f, 12f, 6f); line(12f, 18f, 12f, 21f)
+        line(3f, 12f, 6f, 12f); line(18f, 12f, 21f, 12f)
+        line(5.6f, 5.6f, 7.7f, 7.7f); line(16.3f, 16.3f, 18.4f, 18.4f)
+        line(18.4f, 5.6f, 16.3f, 7.7f); line(7.7f, 16.3f, 5.6f, 18.4f)
+    }
+    val Forward = stroked("forward") {
+        moveTo(9f, 5f); lineTo(16f, 12f); lineTo(9f, 19f)
+    }
+    val Gif = stroked("gif") {
+        box(3f, 5f, 21f, 19f)
+        moveTo(10f, 10.2f); lineTo(8f, 9.6f); lineTo(6.6f, 10.8f); lineTo(6.6f, 13.2f); lineTo(8f, 14.4f)
+        lineTo(10f, 14.4f); lineTo(10f, 12.4f); lineTo(8.8f, 12.4f)
+        line(12.5f, 9.6f, 12.5f, 14.4f)
+        moveTo(17.8f, 9.6f); lineTo(15f, 9.6f); lineTo(15f, 14.4f)
+        line(15f, 12f, 17.3f, 12f)
+    }
+    val Open = stroked("open") {
+        moveTo(10f, 5f); lineTo(5f, 5f); lineTo(5f, 19f); lineTo(19f, 19f); lineTo(19f, 14f)
+        moveTo(14f, 4f); lineTo(20f, 4f); lineTo(20f, 10f)
+        line(20f, 4f, 11f, 13f)
+    }
 }

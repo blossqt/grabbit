@@ -1,87 +1,89 @@
 package com.grabbit.nativeapp.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
-import com.grabbit.nativeapp.engine.Option
+import com.grabbit.nativeapp.engine.Kind
+import com.grabbit.nativeapp.engine.State
 import java.io.File
+import kotlinx.coroutines.flow.collectLatest
 
-/** Hanami's main button: the pink, blush at the top. */
+/** The one main button of a page: a pink pill. */
 @Composable
 fun PinkButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val colors = LocalHanami.current
-    FaceButton(text, onClick, colors.pinkFace, colors.edge, colors.onAccent, modifier, enabled)
+    PillButton(text, onClick, colors.accent, colors.onAccent, modifier, enabled)
 }
 
-/** Hanami's plain button: a pane with a ring round it. */
+/** Any other button: a grey pill. */
 @Composable
-fun PaneButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    val colors = LocalHanami.current
-    FaceButton(
-        text, onClick, colors.buttonFace, colors.buttonRing,
-        MaterialTheme.colorScheme.onSurface, modifier, enabled,
-    )
+fun SoftButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    PillButton(text, onClick, LocalHanami.current.soft, MaterialTheme.colorScheme.onSurface, modifier, enabled)
 }
 
 @Composable
-private fun FaceButton(
+private fun PillButton(
     text: String,
     onClick: () -> Unit,
-    face: Brush,
-    ring: Color,
+    face: Color,
     words: Color,
     modifier: Modifier,
     enabled: Boolean,
 ) {
-    val shape = MaterialTheme.shapes.medium
     Box(
         modifier
             .alpha(if (enabled) 1f else 0.38f)
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(shape)
+            .defaultMinSize(minHeight = 54.dp)
+            .clip(CircleShape)
             .background(face)
-            .border(1.dp, ring, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
             color = words,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -89,63 +91,91 @@ private fun FaceButton(
     }
 }
 
-/** A choice chip: the suite's pink and a tick once on. */
+/** A round grey button with an icon. description is what it does, for people who cannot see it. */
 @Composable
-fun HanamiChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val colors = LocalHanami.current
-    val scheme = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.small
-    val words = if (selected) colors.onAccent else scheme.onSurfaceVariant
-    Row(
+fun RoundButton(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
         modifier
             .minimumInteractiveComponentSize()
-            .height(34.dp)
-            .clip(shape)
-            .background(if (selected) colors.accent else scheme.surfaceContainer)
-            .border(1.dp, if (selected) colors.edge else colors.panelEdge, shape)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(LocalHanami.current.soft)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, contentDescription = description, Modifier.size(20.dp)) }
+}
+
+/** The heading over a group: "Today", "Paused". */
+@Composable
+fun GroupTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        modifier.semantics { heading() },
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
+
+/** The tick on something being selected: empty until it is on. For lying on a picture. */
+@Composable
+fun Tick(on: Boolean, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(if (on) scheme.primary else Color.Black.copy(alpha = 0.35f))
+            .border(1.5.dp, if (on) scheme.primary else Color.White, CircleShape),
+        contentAlignment = Alignment.Center,
     ) {
-        if (selected) Icon(Icons.Check, contentDescription = null, Modifier.size(16.dp), tint = words)
-        Text(label, color = words, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        if (on) Icon(Icons.Check, contentDescription = null, Modifier.size(16.dp), tint = scheme.onPrimary)
     }
 }
 
-/** Hanami's segmented row: a sunk track with the chosen pane raised on it. */
+fun glyphFor(kind: Kind) = when (kind) {
+    Kind.VIDEO -> Icons.Video
+    Kind.PHOTO -> Icons.Photo
+    Kind.TORRENT -> Icons.Torrent
+    Kind.FILE -> Icons.Document
+}
+
+/** A download's picture, or the sign of its kind. Its size and shape come from the modifier. */
 @Composable
-fun Segmented(options: List<Option>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
-    val colors = LocalHanami.current
-    Row(
-        modifier
-            .clip(MaterialTheme.shapes.medium)
-            .background(colors.track)
-            .padding(3.dp)
-            .selectableGroup(),
-    ) {
-        options.forEach { option ->
-            val on = option.key == selected
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .background(if (on) colors.thumb else Color.Transparent)
-                    .selectable(selected = on, role = Role.RadioButton) { onSelect(option.key) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    option.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (on) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+fun Picture(face: CardFace, modifier: Modifier = Modifier, glyphSize: Dp = 28.dp) {
+    Box(modifier.background(LocalHanami.current.soft), contentAlignment = Alignment.Center) {
+        val failed = face.state == State.ERROR
+        Icon(
+            if (failed) Icons.Error else glyphFor(face.kind),
+            contentDescription = null,
+            Modifier.size(glyphSize),
+            tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        // Drawn over the glyph, which stays if the picture never comes.
+        if (face.thumbnail.isNotEmpty() && !failed) RemoteImage(face.thumbnail, Modifier.fillMaxSize())
+    }
+}
+
+/**
+ * The progress shown, gliding to each new figure. Read it only while drawing: then a new figure
+ * redraws one bar or ring, and composes nothing.
+ */
+@Composable
+fun glide(progress: () -> Float): () -> Float {
+    val latest = rememberUpdatedState(progress)
+    val shown = remember { Animatable(Snapshot.withoutReadObservation { progress() }.coerceIn(0f, 1f)) }
+    LaunchedEffect(Unit) {
+        snapshotFlow { latest.value().coerceIn(0f, 1f) }.collectLatest { target ->
+            // Going backwards means it started over: no sliding back.
+            if (target < shown.value) shown.snapTo(target)
+            else shown.animateTo(target, tween(durationMillis = 300, easing = LinearEasing))
         }
     }
+    return remember { { shown.value } }
 }
 
 // Some sites turn away anything that is not a browser asking for a picture.

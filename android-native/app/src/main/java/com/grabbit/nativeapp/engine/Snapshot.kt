@@ -194,6 +194,18 @@ internal fun parseReadLink(json: JSONObject): ReadLink = ReadLink(
     },
 )
 
+/** The answer to "preferences" and "set_preference". */
+internal fun parsePreferences(array: JSONArray): List<Preference> = array.objects {
+    Preference(
+        key = it.text("key"),
+        group = it.text("group"),
+        title = it.text("title"),
+        note = it.text("note"),
+        options = options(it.optJSONArray("options")),
+        value = it.text("value"),
+    )
+}.filter { it.key.isNotEmpty() }
+
 internal fun encodeChoice(choice: Choice): JSONObject = JSONObject()
     .put("type", choice.type)
     .put("quality", choice.quality)

@@ -314,6 +314,8 @@ def check_downloads(app, lib, web):
         refused = phone.line.reply('nonsense')
         check('an unknown op is refused', not refused['ok'] and refused['error'])
 
+        check_preferences(phone, data)
+
         slow = phone.connect()
         answered = {}
         reading = threading.Thread(
@@ -415,6 +417,60 @@ def check_downloads(app, lib, web):
               not (data / 'files' / 'grabbit' / 'engine.json').exists())
     finally:
         phone.kill()
+
+
+def check_preferences(phone, data):
+    kept = data / 'files' / 'grabbit' / 'settings.json'
+    listed = phone.ask('preferences')
+    by_key = {p['key']: p for p in listed}
+    check('preferences: these, in their groups',
+          [(p['group'], p['key']) for p in listed] == [
+              ('Downloads', 'android_downloads_at_once'), ('Downloads', 'wifi_only'),
+              ('Torrents', 'seed_after_download'), ('Torrents', 'seed_ratio'),
+              ('Links', 'video_quality'), ('Links', 'video_container')], listed)
+    check('preferences: every field, and every value on offer',
+          all(set(p) == {'key', 'group', 'title', 'note', 'options', 'value'}
+              and isinstance(p['value'], str)
+              and p['value'] in ([k for k, _ in p['options']] or ['true', 'false'])
+              for p in listed), listed)
+    check('preferences: the defaults',
+          [p['value'] for p in listed] == ['3', 'false', 'true', '1.0', 'best', 'mp4'], listed)
+
+    changes = {'android_downloads_at_once': '5', 'wifi_only': 'true',
+               'seed_after_download': 'false', 'seed_ratio': '0.0',
+               'video_quality': 'audio_m4a', 'video_container': 'mkv'}
+    for key, value in changes.items():
+        after = phone.ask('set_preference', key=key, value=value)
+        check(f'set {key}', {p['key']: p['value'] for p in after}[key] == value, after)
+    saved = json.loads(kept.read_text())
+    check('they are saved, each as its own type',
+          [saved[key] for key in changes] == [5, True, False, 0.0, 'audio_m4a', 'mkv'], saved)
+    check('and asking again agrees',
+          {p['key']: p['value'] for p in phone.ask('preferences')} == changes)
+    check('the engine still answers after them', phone.ask('snapshot')['running'])
+
+    before = kept.read_text()
+    for what, fields in (('an unknown key', {'key': 'proxy', 'value': 'x'}),
+                         ('a value not on offer', {'key': 'seed_ratio', 'value': '7'}),
+                         ('a switch that is neither', {'key': 'wifi_only', 'value': 'yes'}),
+                         ('a value that is no string', {'key': 'wifi_only', 'value': True}),
+                         ('nothing at all', {})):
+        reply = phone.line.reply('set_preference', **fields)
+        check(f'{what} is refused', not reply['ok'] and reply['error'], reply)
+    check('and changes nothing', kept.read_text() == before)
+
+    phone.tell({'net': {'online': True, 'unmetered': False}})
+    wait('held', lambda: phone.ask('snapshot')['held'])
+    phone.ask('set_preference', key='wifi_only', value='false')
+    check('turning Wi-Fi only off lets go at once', not phone.ask('snapshot')['held'])
+    phone.ask('set_preference', key='wifi_only', value='true')
+    check('and on holds at once', phone.ask('snapshot')['held'])
+    phone.tell({'net': {'online': True, 'unmetered': True}})
+    for key, value in (('wifi_only', 'false'), ('android_downloads_at_once', '3'),
+                       ('seed_after_download', 'true'), ('seed_ratio', '1.0'),
+                       ('video_quality', 'best'), ('video_container', 'mp4')):
+        phone.ask('set_preference', key=key, value=value)
+    wait('release', lambda: not phone.ask('snapshot')['held'])
 
 
 def check_endings(app, lib, web):
@@ -577,6 +633,13 @@ def check_descriptions():
                                error='No luck'), settings)
     check('error', d['failed'] and d['about'] == 'No luck' and d['can_save_as_file']
           and d['types'] == [] and d['picture'] is None, d)
+
+    odd = Settings(video_quality='576', seed_ratio=1.5, android_downloads_at_once=8)
+    listed = {p['key']: p for p in nh.preferences(odd)}
+    check('a value the list lacks is offered too',
+          ['576', '576p'] in listed['video_quality']['options']
+          and ['1.5', '1.5×'] in listed['seed_ratio']['options']
+          and ['8', '8'] in listed['android_downloads_at_once']['options'], listed)
 
     # The bridge, with time of its own.
     now = [0.0]

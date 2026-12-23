@@ -41,6 +41,12 @@ link uses a connection of its own; closing it means the answer is no longer want
 - `forget` `{read:id}`: true
 - `files` `{task:id}`: the paths of a finished download's files that are still there
 - `pause`, `resume` `{ids}`, `remove` `{ids,delete_files}`: true
+- `preferences` `{}`: `[{key,group,title,note,options:[[key,label]],value}]`, the settings the app shows,
+  those of one group together. No options is a switch. `value` is always a string: an option's key, or
+  "true"/"false" for a switch.
+- `set_preference` `{key,value}`: saves one, has the running engine take it up, and answers the list as it
+  then is. An unknown key or a value not on offer is an error. (Named apart from host.py's `settings`,
+  which only reads again what another process saved.)
 - `ping`: boot
 
 Python stops by itself after a minute with nothing to do and nobody asking.

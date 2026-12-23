@@ -224,6 +224,35 @@ class EngineRepository private constructor(private val app: Context) : Engine {
         state.update { if (it.message?.number == number) it.copy(message = null) else it }
     }
 
+    override suspend fun settings(): List<Preference> = askPreferences("preferences", JSONObject())
+
+    override suspend fun set(key: String, value: String): List<Preference> {
+        val result = askPreferences("set_preference", JSONObject().put("key", key).put("value", value))
+        // Wi-Fi only may have just held or released everything: look now.
+        wake.trySend(Unit)
+        return result
+    }
+
+    /** On a connection of its own, as open() and share() are. */
+    private suspend fun askPreferences(op: String, params: JSONObject): List<Preference> =
+        withContext(Dispatchers.Default) {
+            val result = try {
+                try {
+                    connectWhenUp().use { it.call(op, params) }
+                } catch (e: IOException) {
+                    // Once more, as read() does: asking or setting twice does no harm.
+                    Log.i(TAG, "lost the downloader over the settings; trying again", e)
+                    connectWhenUp().use { it.call(op, params) }
+                }
+            } catch (e: IOException) {
+                throw EngineException("The downloader stopped")
+            } catch (e: JSONException) {
+                throw EngineException("The downloader's answer made no sense")
+            }
+            val list = result as? JSONArray ?: throw EngineException("The downloader's answer made no sense")
+            parsePreferences(list)
+        }
+
     /** Asks Python which files these made, and gives them to Android. */
     private fun hand(ids: List<String>, name: String, give: (List<String>) -> String) {
         scope.launch {

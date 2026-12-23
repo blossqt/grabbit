@@ -18,6 +18,7 @@ from collections import OrderedDict, deque
 
 from grabbit import analyze as analyze_mod
 from grabbit import choices
+from grabbit.settings import VIDEO_QUALITIES
 from grabbit.tasks import KIND_IMAGE, KIND_MEDIA, State
 from grabbit.util import human_duration, human_size, site_name
 
@@ -49,6 +50,26 @@ _AGENT = ('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
           '(KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36')
 
 _PIECE_KINDS = {'image': 'photo', 'video': 'video'}
+
+# The settings the app shows: (field of Settings, group, title, note, options; no
+# options is a switch). The words are the Kivy app's (grabbit_mobile/ui/settings.py,
+# which brings Kivy). Its theme and updates are the app's own business, and its
+# folder needs Android's picker.
+_SHARE_BACK = [('0.5', 'Half'), ('1.0', '1×'), ('2.0', '2×'), ('0.0', 'Always')]
+PREFERENCES = [
+    ('android_downloads_at_once', 'Downloads', 'Downloads at once', '',
+     [(str(n), str(n)) for n in range(1, 6)]),
+    ('wifi_only', 'Downloads', 'Wi-Fi only',
+     'On mobile data, downloads and seeding pause until the phone is on Wi-Fi.', None),
+    ('seed_after_download', 'Torrents', 'Seed after downloading',
+     'Upload to other peers after the download finishes.', None),
+    ('seed_ratio', 'Torrents', 'Stop seeding at ratio', '', _SHARE_BACK),
+    # The link page remembers the last choice in these two, so say so.
+    ('video_quality', 'Links', 'Quality',
+     'Where a new link starts. Your last download changes it.', VIDEO_QUALITIES),
+    ('video_container', 'Links', 'File type',
+     'For videos. Your last download changes it.', CONTAINERS),
+]
 
 
 class Bridge:
@@ -237,9 +258,44 @@ class NativeHost(host_mod.Host):
         if op == 'files':
             task = self.engine.store.get(str(request.get('task')))
             return finished_files(task) if task and finished(task) else []
+        if op == 'preferences':
+            return preferences(self.settings)
+        if op == 'set_preference':
+            return self.set_preference(request.get('key'), request.get('value'))
         if op == 'resume' and not self.engine.running:
             raise ValueError('The download engine is not running')
         return super().answer(request)
+
+    def set_preference(self, key, value) -> list:
+        """One setting changed: saved, taken up by the engine, and all of them answered.
+
+        Not host's 'settings' op, which only reads again what another process saved.
+        """
+        # The lock "choose" holds while it saves what was chosen: two saves at
+        # once would trip over each other's temporary file.
+        with self._choosing:
+            found = next((p for p in preferences(self.settings) if p['key'] == key), None)
+            if found is None:
+                raise ValueError(f'There is no setting {key!r}')
+            allowed = [k for k, _ in found['options']] or ['true', 'false']
+            if value not in allowed:
+                raise ValueError(f'{found["title"]} cannot be {value!r}')
+            old = getattr(self.settings, key)
+            if not found['options']:
+                new = value == 'true'
+            else:
+                new = type(old)(value)
+            setattr(self.settings, key, new)
+            try:
+                self.settings.save()
+            except OSError as exc:
+                setattr(self.settings, key, old)
+                raise ValueError('The setting could not be saved') from exc
+            # Held so the poll loop does not look round half way through.
+            with self.engine._lock:
+                self.engine.apply_settings(self.settings)
+            self._follow_network()
+            return preferences(self.settings)
 
     def snapshot(self, after: int = 0) -> dict:
         whole = super().snapshot(after)
@@ -350,6 +406,42 @@ class _Conversation(host_mod._Conversation):
         hello = reader.read()
         return (isinstance(hello, dict)
                 and secrets.compare_digest(str(hello.get('secret', '')).encode(), secret.encode()))
+
+
+# ------------------------------------------------------------------ settings
+def _current(settings, key, options):
+    """A setting's value as the string the app sends back."""
+    value = getattr(settings, key)
+    if options is None:
+        return 'true' if value else 'false'
+    if key == 'android_downloads_at_once':
+        return str(max(1, min(10, int(value or 3))))        # as engine.at_once
+    if key == 'seed_ratio':
+        return str(float(value))
+    return str(value or options[0][0])
+
+
+def _unlisted(key: str, value: str) -> str:
+    """The words for a value the list lacks: a height the link page remembered,
+    or something set by hand."""
+    if key == 'seed_ratio':
+        return f'{float(value):g}×'
+    if key == 'video_quality' and value.isdigit():
+        return f'{value}p'
+    return value
+
+
+def preferences(settings) -> list:
+    """The answer to 'preferences'."""
+    found = []
+    for key, group, title, note, options in PREFERENCES:
+        value = _current(settings, key, options)
+        offered = list(options or ())
+        if options is not None and value not in dict(offered):
+            offered.append((value, _unlisted(key, value)))
+        found.append({'key': key, 'group': group, 'title': title, 'note': note,
+                      'options': [[k, label] for k, label in offered], 'value': value})
+    return found
 
 
 # ------------------------------------------------------------ downloads, drawn

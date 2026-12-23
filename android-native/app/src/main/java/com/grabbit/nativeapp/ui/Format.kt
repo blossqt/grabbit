@@ -2,6 +2,11 @@ package com.grabbit.nativeapp.ui
 
 import com.grabbit.nativeapp.engine.Download
 import com.grabbit.nativeapp.engine.State
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.roundToLong
 
@@ -67,4 +72,36 @@ fun detailLine(download: Download): String {
         bits += "${download.seeds} seed(s), $peers peer(s)"
     }
     return bits.filter { it.isNotEmpty() }.joinToString(gap)
+}
+
+/** "Today", "Yesterday", a day's name within the week, then "3 December" or "3 December 2025". */
+fun dayLabel(addedAt: Double, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+    val day = Instant.ofEpochSecond(addedAt.toLong()).atZone(zone).toLocalDate()
+    val today: LocalDate = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+    return when {
+        !day.isBefore(today) -> "Today"
+        day == today.minusDays(1) -> "Yesterday"
+        day.isAfter(today.minusDays(7)) -> day.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.UK)
+        day.year == today.year -> day.format(DateTimeFormatter.ofPattern("d MMMM", Locale.UK))
+        else -> day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.UK))
+    }
+}
+
+/** What is left to say beside a moving bar: "62% · 8.40 MiB/s · 40s left". */
+fun shortLine(download: Download): String {
+    if (download.state == State.ERROR) return download.error.ifEmpty { "Failed" }
+    val percent = "${(download.progress * 100).toInt()}%"
+    val bits = when (download.state) {
+        State.DOWNLOADING -> listOf(
+            if (download.total > 0) percent else humanSize(download.done),
+            humanSpeed(download.downSpeed),
+            if (download.eta > 0) "${humanEta(download.eta)} left" else "",
+        )
+        State.PAUSED -> listOf(
+            "Paused",
+            if (download.total > 0) "$percent of ${humanSize(download.total)}" else "",
+        )
+        else -> listOf(download.status, if (download.progress > 0f) percent else "")
+    }
+    return bits.filter { it.isNotEmpty() }.joinToString(" · ")
 }
