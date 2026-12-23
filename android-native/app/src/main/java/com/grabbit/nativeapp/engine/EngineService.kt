@@ -104,7 +104,13 @@ class EngineService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             lastStartId = startId
-            if (intent?.action == ACTION_FOREGROUND) expect(intent.getStringExtra(EXTRA_TITLE))
+            if (intent?.action == ACTION_FOREGROUND) {
+                expect(intent.getStringExtra(EXTRA_TITLE))
+                if (!foreground && intent.getBooleanExtra(EXTRA_BOOT, false)) {
+                    stopSelfResult(startId)
+                    return START_NOT_STICKY
+                }
+            }
             // A null intent is Android restarting us: start Python too, and it
             // ends itself if it finds nothing to do.
             if (runner?.isActive != true) {
@@ -416,6 +422,7 @@ class EngineService : Service() {
         /** Sent as a download is asked for: into the foreground at once. */
         const val ACTION_FOREGROUND = "com.grabbit.nativeapp.FOREGROUND"
         const val EXTRA_TITLE = "title"
+        const val EXTRA_BOOT = "after_boot"
 
         private const val CHANNEL = "downloads"
         private const val NOTIFICATION = 1

@@ -711,6 +711,8 @@ def how(analysis, settings, choice: dict) -> dict:
             return {'as_file': True}
         raise ValueError(analysis.error or 'That link could not be read')
     offered = _offered(analysis, settings)
+    if choice.get('type') == 'image' and 'duration' not in offered:
+        raise ValueError('Frame export is unavailable. Read the video link again.')
 
     def pick(name, options, start):
         value = choice.get(name)

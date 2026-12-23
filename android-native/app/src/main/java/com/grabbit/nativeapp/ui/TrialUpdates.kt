@@ -29,19 +29,31 @@ internal fun newerTrial(json: String, installed: Int): Long? {
     return run.getLong("id").takeIf { it > 0 && run.getInt("run_number") > installed }
 }
 
-private suspend fun latestTrial(): Long? = withContext(Dispatchers.IO) {
-    val url = URL("https://api.github.com/repos/$REPO/actions/workflows/android-native.yml/runs" +
-        "?branch=$BRANCH&status=success&per_page=1")
+private fun fetch(path: String): String {
+    val url = URL("https://api.github.com/repos/$REPO/actions/$path")
     val connection = url.openConnection() as HttpURLConnection
     try {
         connection.connectTimeout = 6000
         connection.readTimeout = 8000
         connection.setRequestProperty("User-Agent", "Grabbit-Native")
         check(connection.responseCode == 200)
-        newerTrial(connection.inputStream.bufferedReader().use { it.readText() }, BuildConfig.VERSION_CODE)
+        return connection.inputStream.bufferedReader().use { it.readText() }
     } finally {
         connection.disconnect()
     }
+}
+
+internal fun availableApk(json: String): Boolean {
+    val files = JSONObject(json).getJSONArray("artifacts")
+    return (0 until files.length()).any { index ->
+        val file = files.getJSONObject(index)
+        file.optString("name") == "grabbit-native-arm64-v8a" && !file.optBoolean("expired", true)
+    }
+}
+
+private suspend fun latestTrial(): Long? = withContext(Dispatchers.IO) {
+    val json = fetch("workflows/android-native.yml/runs?branch=$BRANCH&status=success&per_page=1")
+    newerTrial(json, BuildConfig.VERSION_CODE)?.takeIf { availableApk(fetch("runs/$it/artifacts")) }
 }
 
 @Composable

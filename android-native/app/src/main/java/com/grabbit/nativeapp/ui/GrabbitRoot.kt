@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
@@ -173,30 +174,35 @@ private fun Tabs(
         HorizontalPager(
             state = pager,
             modifier = Modifier.fillMaxSize(),
-            // The neighbour is ready before the finger pulls it in.
-            beyondViewportPageCount = 1,
+            // Let Pager prefetch in the direction of a swipe. Building adjacent
+            // tabs eagerly also starts settings queries before they are needed.
             userScrollEnabled = !shelf.selecting,
         ) { page ->
-            when (page) {
-                HOME -> HomeTab(
-                    shelf = shelf,
-                    padding = padding,
-                    moving = homeMoves,
-                    onShowDownloading = { go(DOWNLOADING) },
-                    notice = if (phone.showFilesCard) {
-                        { FilesCard(phone.onFileAccess, phone.onFilesDismiss) }
-                    } else null,
-                )
-                SEARCH -> SearchTab(shelf, padding)
-                DOWNLOADING -> DownloadingTab(shelf, padding, busyMoves)
-                else -> SettingsTab(
-                    engine = shelf.engine,
-                    padding = padding,
-                    look = phone.look,
-                    onLook = phone.onLook,
-                    needsFileAccess = phone.needsFileAccess,
-                    onFileAccess = phone.onFileAccess,
-                )
+            // A preloaded tab may contain the same actions as the visible one.
+            // Keep its controls out of the accessibility tree until it is current.
+            val semantics = if (page == pager.currentPage) Modifier else Modifier.clearAndSetSemantics {}
+            Box(semantics.fillMaxSize()) {
+                when (page) {
+                    HOME -> HomeTab(
+                        shelf = shelf,
+                        padding = padding,
+                        moving = homeMoves,
+                        onShowDownloading = { go(DOWNLOADING) },
+                        notice = if (phone.showFilesCard) {
+                            { FilesCard(phone.onFileAccess, phone.onFilesDismiss) }
+                        } else null,
+                    )
+                    SEARCH -> SearchTab(shelf, padding)
+                    DOWNLOADING -> DownloadingTab(shelf, padding, busyMoves)
+                    else -> SettingsTab(
+                        engine = shelf.engine,
+                        padding = padding,
+                        look = phone.look,
+                        onLook = phone.onLook,
+                        needsFileAccess = phone.needsFileAccess,
+                        onFileAccess = phone.onFileAccess,
+                    )
+                }
             }
         }
 

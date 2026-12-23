@@ -312,7 +312,7 @@ private fun Header(
                     val placed = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
                     layout(placed.width, 0) { placed.place(0, -top.roundToPx()) }
                 }
-                .width(flowers),
+                .width(if (busy) flowers * 0.66f else flowers),
             moving,
         )
         // After the flowers, so the title and the rings lie over them.

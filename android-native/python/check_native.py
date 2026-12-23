@@ -615,6 +615,12 @@ def check_descriptions():
     silent = analysis(a.KIND_MEDIA, [MediaItem(kind='video', heights=[480],
                                                info={'formats': [clip]})], title='Loop')
     d = nh.describe(silent, settings)
+    try:
+        nh.how(silent, settings, {'type': 'image'})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('a missing frame must not download a video')
     check('silent GIF clip: GIF first, no audio',
           [k for k, _ in d['types']] == ['gif', 'video'] and d['type'] == 'gif'
           and d['audio'] == [] and d['audio_choice'] == '' and d['gif_note'], d)

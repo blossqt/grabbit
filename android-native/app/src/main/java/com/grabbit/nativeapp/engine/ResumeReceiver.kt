@@ -28,6 +28,7 @@ class ResumeReceiver : BroadcastReceiver() {
                 // EngineService verifies the Python installation before launching it.
                 context.startForegroundService(Intent(context, EngineService::class.java).apply {
                     action = EngineService.ACTION_FOREGROUND
+                    putExtra(EngineService.EXTRA_BOOT, true)
                     putExtra(EngineService.EXTRA_TITLE,
                         if (count == 1) "Resuming a download" else "Resuming $count downloads")
                 })

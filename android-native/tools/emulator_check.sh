@@ -18,9 +18,19 @@ apk() {   # apk <release|demo|debug|androidTest>
   else find "$APKS" -path "*/$1/*" -name '*.apk' | grep -v androidTest | head -1; fi
 }
 
+# A freshly booted CI image can leave a Pixel Launcher ANR over Grabbit.
+# Only dismiss that launcher dialog. Never dismiss a Grabbit failure.
+check_launcher() {
+  if adb shell dumpsys window windows | grep -iE 'mCurrentFocus.*(not responding|ANR).*launcher' >/dev/null; then
+    echo "Closing stalled emulator launcher"
+    tap "Close app"
+    sleep 2
+  fi
+}
+
 shot() {
+  check_launcher
   adb exec-out screencap -p > "shots/$1.png"
-  python3 -m PIL --version >/dev/null 2>&1 || pip install -q pillow
   python3 - "$1" <<'PY'
 import base64, io, sys
 from PIL import Image
@@ -46,7 +56,12 @@ if found:
 }
 
 adb shell settings put system screen_off_timeout 1800000
+# Keep the same logical viewport with fewer pixels for software rendering.
+adb shell wm size 720x1560
+adb shell wm density 240
 adb shell wm dismiss-keyguard
+python3 -c 'import PIL' || pip install -q pillow
+sleep 10
 adb logcat -c
 
 say 'the screens, with made-up downloads'
@@ -67,8 +82,8 @@ adb shell am force-stop $APP
 adb shell am start -W -n $MAIN --ez demo true --es screen home > /dev/null
 sleep 5
 adb shell dumpsys gfxinfo $APP reset > /dev/null
-for _ in 1 2 3 4 5 6; do adb shell input swipe 500 2300 500 700 180; sleep 0.8; done
-for _ in 1 2 3 4 5 6; do adb shell input swipe 500 900 500 2300 180; sleep 0.8; done
+for _ in 1 2 3 4 5 6; do adb shell input swipe 360 1150 360 350 180; sleep 0.8; done
+for _ in 1 2 3 4 5 6; do adb shell input swipe 360 450 360 1150 180; sleep 0.8; done
 adb shell dumpsys gfxinfo $APP | grep -E 'Total frames|Janky|percentile|Missed|Slow' | head -20
 
 say 'opening from cold, five times'
@@ -91,7 +106,12 @@ adb shell am start -W -a android.intent.action.SEND -t text/plain \
 sleep 20
 shot real-link
 tap Download
-sleep 12
+# Allow for cold extraction of the download tools on the emulator.
+for _ in {1..30}; do
+  bytes=$(adb shell stat -c %s /sdcard/Download/Grabbit/sample.bin 2>/dev/null || true)
+  if [ "$bytes" = "30000000" ]; then break; fi
+  sleep 1
+done
 shot real-list
 expected=$(sha256sum served/sample.bin | cut -d' ' -f1)
 got=$(adb shell sha256sum /sdcard/Download/Grabbit/sample.bin | cut -d' ' -f1)

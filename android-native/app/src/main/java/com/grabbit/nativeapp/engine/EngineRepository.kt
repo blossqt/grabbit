@@ -134,8 +134,15 @@ class EngineRepository private constructor(private val app: Context) : Engine {
     override suspend fun preview(link: ReadLink, at: Double): ByteArray? = withContext(Dispatchers.IO) {
         val info = reads[link] ?: return@withContext null
         connectWhenUp().use { client ->
-            if (client.boot != info.boot) return@use null
-            val args = JSONObject().put("read", info.id).put("at", at)
+            val current = if (client.boot == info.boot) info else {
+                val result = client.call("read", JSONObject().put("url", link.url)) as? JSONObject
+                    ?: return@use null
+                if (result.optBoolean("failed") || !result.has("duration")) return@use null
+                val replacement = ReadInfo(client.boot, result.get("id"))
+                if (!reads.replace(link, info, replacement)) return@use null
+                replacement
+            }
+            val args = JSONObject().put("read", current.id).put("at", at)
             val jpeg = client.call("preview", args) as? String ?: return@use null
             android.util.Base64.decode(jpeg, android.util.Base64.DEFAULT)
         }
