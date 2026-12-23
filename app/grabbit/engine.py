@@ -19,9 +19,10 @@ from . import ondisk
 from .aria2rpc import Aria2Client, Aria2Error, Aria2Process
 from .paths import find_tool, logs_dir, torrents_dir
 from .tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
-                    BUSY_STATES, CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, task_paths)
+                    BUSY_STATES, CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, note_file, note_reported,
+                    remove_empty_folders, task_paths)
 from .torrentmeta import parse_magnet, parse_torrent, select_file_spec
-from .util import (ipv6_available, safe_filename, send_to_recycle_bin, site_name, sweep_clips,
+from .util import (ipv6_available, path_inside, safe_filename, send_to_recycle_bin, site_name, sweep_clips,
                    unique_path)
 
 log = logging.getLogger(__name__)
@@ -473,10 +474,15 @@ class Engine(QObject):
             self._look_first(task, data, paused)
             return
         if verdict == ondisk.OTHER:
+            # What is there isn't this download's: nothing for removing it to take (task_paths).
+            task.gid, task.done, task.completed_at, task.file_path = '', 0, 0.0, ''
+            task.not_own = None
             task.state = State.ERROR
             task.error = (f'Another file named “{task.name}” is already in {task.save_dir}. '
                           'Move or rename it, then start this again.')
             return
+        if task.not_own is None and not (task.gid or task.done or task.completed_at):
+            task.not_own = ondisk.already_there(task.save_dir, data, task.select_files)
         options = {
             'dir': task.save_dir,
             'gid': _gid_for(task),
@@ -912,7 +918,7 @@ class Engine(QObject):
             task.state = State.ERROR
             task.error = status.get('errorMessage') or f'aria2 error {status.get("errorCode")}'
             task.down_speed = task.up_speed = 0
-            self._forget(task.gid)
+            self._resolve_file_path(task)       # and then forgets it
         elif state == 'complete':
             task.down_speed = task.up_speed = 0
             if task.kind == KIND_MAGNET:
@@ -923,10 +929,7 @@ class Engine(QObject):
                 if not task.completed_at:
                     task.completed_at = time.time()
                     finished.append(task.id)
-                if not task.file_path:
-                    self._resolve_file_path(task)       # and then forgets it
-                else:
-                    self._forget(task.gid)
+                self._resolve_file_path(task)       # and then forgets it
         elif state == 'removed':
             if task.state not in (State.PAUSED, State.COMPLETED):
                 task.state = State.PAUSED
@@ -948,17 +951,9 @@ class Engine(QObject):
     def _resolve_file_path(self, task: Task):
         """Ask aria2 where the finished download actually landed."""
         def apply(files):
-            paths = [f.get('path') for f in (files or []) if f.get('path')]
-            if not paths:
-                return
-            task.file_path = paths[0] if len(paths) == 1 else (task.save_dir or paths[0])
-            if task.is_torrent and task.name:
-                folder = os.path.join(task.save_dir, task.name)
-                task.file_path = folder if os.path.isdir(folder) else paths[0]
-            elif not task.name:
-                task.name = os.path.basename(paths[0])
-            self.store.mark_dirty()
-            self.tasks_updated.emit([task.id])
+            if note_reported(task, [f.get('path') for f in (files or [])]):
+                self.store.mark_dirty()
+                self.tasks_updated.emit([task.id])
 
         def work(gid=task.gid):
             # In this order: once aria2 has forgotten a download, it can't say where the file is.
@@ -1157,7 +1152,9 @@ class Engine(QObject):
                     t.added_at >= removed and (t.source, t.save_dir) == (task.source, task.save_dir)
                     for t in list(self.store)):
                 return      # added again meanwhile: what is there now is the new one's
-            send_to_recycle_bin(paths)
+            send_to_recycle_bin([path for path in paths if path_inside(task.save_dir, path)])
+            if task.kind == KIND_TORRENT:
+                remove_empty_folders(task)
         finally:
             if folder:
                 self._clearing.remove(folder)

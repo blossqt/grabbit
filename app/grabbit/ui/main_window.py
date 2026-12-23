@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
 from .. import APP_NAME, APP_VERSION, selfupdate, updates
 from ..paths import data_dir
 from ..suitetray import SuiteTray
-from ..tasks import KIND_MEDIA, RUNNING_STATES, State
+from ..tasks import KIND_MEDIA, RUNNING_STATES, State, shown_path
 from ..torrentmeta import parse_torrent
 from ..util import extract_links, human_speed, open_path, reveal_in_explorer
 from . import icons, suitesettings, theme
@@ -597,8 +597,9 @@ class MainWindow(QMainWindow):
     def watch_task(self, task):
         """Play the finished file, or stream the source if it isn't downloaded yet."""
         from . import preview
-        if task.file_path and os.path.exists(task.file_path):
-            preview.play_file(task.file_path, self)
+        path = shown_path(task) if task.file_path and task.completed_at else ''
+        if path and os.path.exists(path):
+            preview.play_file(path, self)
         else:
             preview.play_link(task.source, self.settings, self)
 
@@ -607,8 +608,7 @@ class MainWindow(QMainWindow):
             task = self.engine.store.get(task_id)
             if not task:
                 continue
-            target = task.file_path or os.path.join(task.save_dir, task.out or task.name or '')
-            if not reveal_in_explorer(target):
+            if not reveal_in_explorer(shown_path(task)):
                 open_path(task.save_dir)
 
     def open_settings(self):
@@ -888,8 +888,7 @@ class MainWindow(QMainWindow):
         if not task:
             return
         if task.state == State.COMPLETED:
-            target = task.file_path or os.path.join(task.save_dir, task.out or task.name or '')
-            if not open_path(target):
+            if not open_path(shown_path(task)):
                 open_path(task.save_dir)
         elif task.state == State.PAUSED:
             self.engine.resume([task.id])

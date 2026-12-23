@@ -8,7 +8,10 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 
+from . import ondisk
 from .paths import data_dir
+from .torrentmeta import parse_torrent
+from .util import path_inside
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +57,7 @@ KIND_IMAGE = 'image'      # a photo from a carousel/slideshow
 
 INFO_FRESH_SECONDS = 3600   # media URLs go stale; re-extract after an hour
 PROGRESS_SAVE_SECONDS = 30  # how often progress alone is worth rewriting the list for
+RENAMED_KEPT = 2000         # names aria2 gave a torrent's files that are kept, at most
 
 CANT_PAUSE_NOTE = "Downloading with FFmpeg, which can't be paused"
 
@@ -89,6 +93,10 @@ class Task:
     file_path: str = ''          # final file on disk
     log: list = field(default_factory=list)
     game_paused: bool = False     # paused for a full-screen game, to go on after it
+    # Files of a torrent's left unchosen that were there before it began (None: not looked).
+    not_own: list | None = None
+    # Where aria2 put a torrent's files, when not where the .torrent says (note_reported).
+    renamed: list = field(default_factory=list)
 
     # transient, refreshed from aria2 on every poll
     down_speed: int = 0
@@ -263,46 +271,252 @@ def note_file(task: Task, path: str) -> None:
             files.append(path)
 
 
+def shown_path(task: Task) -> str:
+    """The file or folder that opening or showing a task is about, '' if there is none to trust.
+
+    A video's file_path is yt-dlp's own answer, and the file name pattern in Settings may put
+    it elsewhere; anything else has to be inside the task's folder.
+    """
+    if task.kind == KIND_MEDIA and task.file_path:
+        return task.file_path
+    return path_inside(task.save_dir, task.file_path or task.out or task.name)
+
+
+def note_reported(task: Task, reported: list) -> bool:
+    """Keep aria2's word for where a download's files are: ask before it forgets the download,
+    once it has finished or failed. True if that was taken."""
+    if task.kind not in (KIND_HTTP, KIND_IMAGE, KIND_TORRENT):
+        return False
+    found = [path_inside(task.save_dir, p) for p in reported if p and not p.startswith('[METADATA]')]
+    found = [path for path in found if path]
+    # One that failed before it wrote anything may name a file that was there already.
+    if not found or not (task.done or task.completed_at or os.path.exists(found[0] + '.aria2')):
+        return False
+    if task.kind != KIND_TORRENT:
+        task.file_path = found[0]
+    else:
+        meta = _saved_torrent(task)
+        predicted = {os.path.normcase(f[1]) for f in ondisk.files_of(task.save_dir, meta)} if meta else set()
+        renamed = [*task.renamed, *(p for p in found if os.path.normcase(p) not in predicted)]
+        task.renamed = list(dict.fromkeys(renamed))[:RENAMED_KEPT]
+        # The torrent's folder if its files are in one, under its own name or aria2's.
+        folder = path_inside(task.save_dir, task.name)
+        if not (folder and any(path_inside(folder, path) for path in found)):
+            tops = {_first_folder(task.save_dir, path) for path in found}
+            folder = tops.pop() if len(tops) == 1 else ''
+        task.file_path = folder or found[0]
+    if not task.name:
+        task.name = os.path.basename(found[0])
+    return True
+
+
+def _saved_torrent(task: Task):
+    """What the task's saved .torrent says, or None."""
+    try:
+        with open(task.torrent_file, 'rb') as handle:
+            return parse_torrent(handle.read())
+    except Exception:
+        return None
+
+
+def _first_folder(save_dir: str, path: str) -> str:
+    """The folder directly in save_dir that path (inside it) lies in, '' if it lies in none."""
+    root = os.path.join(os.path.normpath(save_dir), '')
+    first, separator, _ = path[len(root):].partition(os.sep)
+    return root + first if separator else ''
+
+
 def task_paths(task: Task, client=None) -> list:
     """Everything a task may have put on disk, aria2's control files included.
 
     Worth being thorough about, because this is what "delete the file too"
-    acts on. A torrent is only named by ``task.name`` until it finishes, a
-    multi-file one is a folder rather than a file, and aria2 leaves a
-    ``.aria2`` beside whatever it was writing. When the download still exists,
-    aria2 itself is the most reliable answer, so ask it first.
+    acts on - and for the same reason it holds to two rules: every path is
+    strictly inside the task's folder (util.path_inside), and it is only
+    what the download made. A torrent's name is not proof of either.
 
     Call this *before* removing the download: afterwards there is nothing left
     to ask.
     """
-    found = []
-    if task.file_path:
-        found.append(task.file_path)
-    # A video's parts, as it began each one: all there is to go on when it
-    # failed, or was removed, before saying what it made.
-    for path in (task.media or {}).get('files', []):
-        found.extend([path, path + '.part', path + '.ytdl'])
-        if task.state != State.COMPLETED:       # looks through the whole folder
-            found.extend(glob.glob(glob.escape(path + '.part') + '-Frag*'))
+    if task.kind == KIND_MAGNET:
+        return []       # only its metadata was fetched, into Grabbit's own folder
+    reported = []
     if client is not None and task.gid:
         try:
             for entry in client.call('aria2.getFiles', task.gid) or []:
-                if entry.get('path'):
-                    found.append(entry['path'])
+                path = entry.get('path') or ''
+                if path and not path.startswith('[METADATA]'):       # not a path
+                    reported.append(path)
         except Exception:                      # the download may be gone already
             log.debug('aria2 could not list files for %s', task.gid)
-    if task.out and task.save_dir:
-        found.append(os.path.join(task.save_dir, task.out))
-    if task.is_torrent and task.name and task.save_dir:
-        found.append(os.path.join(task.save_dir, task.name))
-    if task.info_hash and task.save_dir:
-        # aria2 saves the metadata it fetched next to the download.
-        found.append(os.path.join(task.save_dir, f'{task.info_hash.lower()}.torrent'))
+    if task.kind == KIND_TORRENT:
+        return _torrent_paths(task, reported)
 
+    # A plain download that wrote nothing has no file: one of its name is someone else's.
+    direct = task.kind in (KIND_HTTP, KIND_IMAGE)
+    wrote = bool(task.done or task.completed_at or task.file_path)
+    if direct and not wrote and client is not None and task.gid:
+        try:        # begun since the last look
+            status = client.call('aria2.tellStatus', task.gid, ['completedLength']) or {}
+            wrote = int(status.get('completedLength') or 0) > 0
+        except Exception:
+            log.debug('aria2 has no status for %s', task.gid)
+
+    if task.kind == KIND_MEDIA:
+        made = [task.file_path, *(task.media or {}).get('files', [])]
+        if any(path and not path_inside(task.save_dir, path) for path in made):
+            log.warning('removing %s: what it made outside %s is left there (see the file name '
+                        'pattern in Settings)', task.name or task.id, task.save_dir)
+
+    found = [task.file_path]
+    # A video's parts, as it began each one: all there is to go on when it
+    # failed, or was removed, before saying what it made.
+    for path in (task.media or {}).get('files', []):
+        path = path_inside(task.save_dir, path)
+        if not path:
+            continue
+        found.extend([path, path + '.part', path + '.ytdl'])
+        if task.state != State.COMPLETED:       # looks through the whole folder
+            found.extend(glob.glob(glob.escape(path + '.part') + '-Frag*'))
+    found.extend(reported)
+    if task.out and not (reported or task.file_path):
+        found.append(task.out)
+
+    frames = 'gif' in (task.media or {})       # all of a GIF's frames go into a folder it makes
     result = []
     for path in found:
-        if path and path not in result:
+        path = path_inside(task.save_dir, path)
+        if path and path not in result and (frames or not os.path.isdir(path)):
+            if direct and not wrote and not os.path.exists(path + '.aria2'):
+                continue
             result.append(path)
             if os.path.exists(path + '.aria2'):
                 result.append(path + '.aria2')
     return result
+
+
+def _torrent_paths(task: Task, reported: list) -> list:
+    """task_paths for a torrent, going by its list of files: the saved .torrent's and aria2's.
+
+    Its folder goes as a whole only when everything in it is the torrent's; otherwise only the
+    torrent's own files do, and whatever else is there stays.
+    """
+    save_dir = task.save_dir
+    # Never handed to aria2, or turned away for what was already there: nothing here is its own.
+    if not (task.gid or task.done or task.completed_at or task.file_path):
+        return []
+    listed, folders, control = [], [], []       # listed: inside save_dir already
+    meta = _saved_torrent(task)
+    if meta:
+        top = path_inside(save_dir, meta.name)
+        if top:
+            listed.extend(path for _, path, _, _ in ondisk.files_of(save_dir, meta) if path)
+            control.append(top + '.aria2')
+            if not meta.is_single_file:
+                folders.append(top)
+    for path in dict.fromkeys([*reported, *task.renamed, task.file_path]):
+        listed.append(path_inside(save_dir, path))
+    for path in task.renamed:
+        folder = _first_folder(save_dir, path_inside(save_dir, path))
+        if folder:
+            folders.append(folder)
+            control.append(folder + '.aria2')
+
+    not_own = {os.path.normcase(path) for path in task.not_own or []}
+    own, seen = {}, set()
+    for path in listed:
+        key = os.path.normcase(path)
+        if path and key not in seen and key not in not_own and os.path.isfile(path):
+            own[key] = path
+        seen.add(key)
+
+    allowed = {key + extra for key in own for extra in ('', os.path.normcase('.aria2'))}
+    parents = set()
+    for key in own:
+        while (parent := os.path.dirname(key)) != key and parent not in parents:
+            parents.add(parent)
+            key = parent
+    whole = {}
+    for folder in [*folders, path_inside(save_dir, task.file_path), path_inside(save_dir, task.name)]:
+        key = os.path.normcase(folder)
+        if folder and key not in whole and _holds_only(folder, allowed, parents):
+            whole[key] = folder
+
+    def taken(key):             # goes with its folder
+        while (parent := os.path.dirname(key)) != key:
+            if parent in whole:
+                return True
+            key = parent
+        return False
+
+    result = list(whole.values())
+    result += [path for key, path in own.items() if not taken(key)]
+    control += [path + '.aria2' for path in result]
+    if task.info_hash:
+        # aria2 saves the torrent it was handed next to the download.
+        control.append(path_inside(save_dir, f'{task.info_hash.lower()}.torrent'))
+    seen = set(result)
+    for path in control:
+        path = path_inside(save_dir, path)
+        if path and path not in seen and os.path.isfile(path):
+            seen.add(path)
+            result.append(path)
+    return result
+
+
+def remove_empty_folders(task: Task) -> None:
+    """Once a torrent's files are gone: its own folders that are left empty, deepest first.
+    Never the download folder, and nothing that is a link or reached through one."""
+    meta = _saved_torrent(task)
+    files = [path for _, path, _, _ in ondisk.files_of(task.save_dir, meta)] if meta else []
+    files += [path_inside(task.save_dir, path) for path in task.renamed]
+    folders = set()
+    for path in files:
+        while path and (path := path_inside(task.save_dir, os.path.dirname(path))):
+            if path in folders:
+                break
+            folders.add(path)
+    linked = set()
+    for folder in sorted(folders, key=len):                # a parent before what is in it
+        if os.path.dirname(folder) in linked or _is_link(folder):
+            linked.add(folder)
+    for folder in sorted(folders - linked, key=len, reverse=True):
+        try:
+            os.rmdir(folder)        # only ever an empty one
+        except OSError:
+            pass
+
+
+def _is_link(path: str) -> bool:
+    """A symbolic link, or a Windows junction."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return os.path.islink(path) or getattr(info, 'st_reparse_tag', 0) == 0xA0000003
+
+
+def _holds_only(folder: str, allowed: set, parents: set) -> bool:
+    """Whether folder is a real folder with some of the allowed files (normcased paths) in it,
+    and nothing else: no other file, no folder that isn't one of their parents, no link."""
+    if _is_link(folder) or not os.path.isdir(folder):
+        return False
+    waiting, held = [folder], False
+    try:
+        while waiting:
+            with os.scandir(waiting.pop()) as entries:
+                for entry in entries:
+                    name = os.path.normcase(entry.path)
+                    junction = getattr(entry, 'is_junction', None)     # Python 3.12
+                    if entry.is_symlink() or (junction() if junction else _is_link(entry.path)):
+                        return False
+                    if entry.is_dir(follow_symlinks=False):
+                        if name not in parents:
+                            return False
+                        waiting.append(entry.path)
+                    elif name in allowed:
+                        held = True
+                    else:
+                        return False
+    except OSError:
+        return False
+    return held

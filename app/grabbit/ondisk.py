@@ -15,6 +15,7 @@ import hashlib
 import os
 
 from .torrentmeta import bdecode, parse_torrent
+from .util import path_inside
 
 NOTHING = 'nothing'     # none of its files are there: a plain start
 RESUME = 'resume'       # its control file is there: aria2 carries on by itself
@@ -26,16 +27,19 @@ BUDGET = 256 * 1024 * 1024      # bytes read at most
 
 
 def control_file(save_dir: str, meta) -> str:
-    """aria2's control file for a torrent: its base path (dir/name) plus .aria2."""
-    return os.path.join(save_dir, meta.name) + '.aria2'
+    """aria2's control file for a torrent: its base path (dir/name) plus .aria2.
+    '' when its name leads anywhere but inside save_dir."""
+    base = path_inside(save_dir, meta.name)
+    return base + '.aria2' if base else ''
 
 
 def files_of(save_dir: str, meta) -> list:
-    """(aria2 index, path on disk, start within the torrent's bytes, length) for each file."""
-    base = os.path.join(save_dir, meta.name)
+    """(aria2 index, path on disk, start within the torrent's bytes, length) for each file.
+    The path is '' for one that would not be inside save_dir: it is never looked for."""
+    base = path_inside(save_dir, meta.name)
     result, start = [], 0
     for entry in meta.files:
-        path = base if meta.is_single_file else os.path.join(base, *entry.path.split('/'))
+        path = base if meta.is_single_file else path_inside(base, entry.path)
         result.append((entry.index, path, start, entry.length))
         start += entry.length
     return result
@@ -54,6 +58,19 @@ def chosen(select_files: str) -> set:
     return picked
 
 
+def already_there(save_dir: str, data: bytes, select_files: str) -> list:
+    """The files a torrent was told to leave out that are on disk before it has begun: not its
+    own, whatever becomes of the download (tasks.task_paths)."""
+    try:
+        picked = chosen(select_files)
+        if not picked:
+            return []
+        files = files_of(save_dir, parse_torrent(data))
+    except Exception:
+        return []                       # aria2 will say what is wrong with it
+    return [path for index, path, _, _ in files if index not in picked and os.path.isfile(path)]
+
+
 def needs_look(save_dir: str, data: bytes) -> bool:
     """Whether aria2 would find this torrent's data there without its control file. Cheap: only
     asks whether paths exist, so it can run on the window's thread."""
@@ -61,7 +78,8 @@ def needs_look(save_dir: str, data: bytes) -> bool:
         meta = parse_torrent(data)
     except Exception:
         return False                    # aria2 will say what is wrong with it
-    if not meta.name or os.path.exists(control_file(save_dir, meta)):
+    control = control_file(save_dir, meta)
+    if not control or os.path.exists(control):
         return False
     return any(os.path.isfile(path) for _, path, _, _ in files_of(save_dir, meta))
 
@@ -91,7 +109,8 @@ def look(save_dir: str, data: bytes, select_files: str = '') -> str:
     """NOTHING, RESUME, CHECK or OTHER for this torrent saved into save_dir. Reads at most BUDGET
     bytes; run it off the window's thread. Raises OSError when what is there can't be read."""
     meta = parse_torrent(data)
-    if os.path.exists(control_file(save_dir, meta)):
+    control = control_file(save_dir, meta)
+    if control and os.path.exists(control):
         return RESUME
     picked = chosen(select_files)
     files = files_of(save_dir, meta)
