@@ -81,7 +81,8 @@ def compile_all(stage: Path) -> None:
                                   invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH):
         sys.exit('error: something does not compile')
     for source in stage.rglob('*.py'):
-        if source.with_suffix('.pyc').exists():
+        # native_main.py is what the app starts, by name.
+        if source.name != 'native_main.py' and source.with_suffix('.pyc').exists():
             source.unlink()
 
 
