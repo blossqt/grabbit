@@ -11,7 +11,7 @@ WORK = Path(tempfile.mkdtemp(prefix='grabbit-blossom-'))
 os.environ.update(QT_QPA_PLATFORM='offscreen', SUITE_MOTION='1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6.QtCore import QEventLoop, QObject, QPoint, QRect, Qt, QTimer, Signal  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, QRect, Qt, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QRegion  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem, QWidget  # noqa: E402
@@ -251,6 +251,35 @@ class SettingsTest(unittest.TestCase):
                 window.blossom._find_words()
                 self.assertTrue(window.blossom._words, 'dimmed under its words')
         self.assertEqual(list(Path(theme.__file__).parent.glob('*.jpg')), [])
+
+
+class LabelTests(unittest.TestCase):
+    def test_settings_does_not_repaint_itself_without_end(self):
+        """The list of components can be selected, which had its page painting all the time."""
+        from grabbit.ui.settings_dialog import SettingsDialog
+        dialog = SettingsDialog(Settings(download_dir=str(WORK)))
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.hide)
+        dialog.show()
+        label = next(x for x in dialog.findChildren(suitetheme.Label)
+                     if x.textInteractionFlags() & Qt.TextSelectableByMouse)
+        pages = next(x for x in dialog.findChildren(suitetheme.Pages) if x.isAncestorOf(label))
+        pages.setCurrentIndex(pages.count() - 1)
+        run(900)
+        paints = []
+
+        class Count(QObject):
+            def eventFilter(self, _obj, event):
+                if event.type() == QEvent.Paint:
+                    paints.append(1)
+                return False
+
+        count = Count()
+        label.installEventFilter(count)
+        run(500)
+        label.removeEventFilter(count)
+        self.assertTrue(label.isVisible())
+        self.assertLess(len(paints), 5)
 
 
 if __name__ == '__main__':
