@@ -286,16 +286,26 @@ def direct_options(task: Task) -> dict:
     """aria2's options for where a plain download goes, and whether it goes on from a file there.
 
     A new one never does: a file of its name is somebody else's, and with "continue" aria2 would
-    write over it or call it finished. Without it aria2 picks another name. (With its control file
-    beside it, a download goes on either way.)
+    write over it or call it finished. Without it aria2 picks another name. With its control file
+    beside it a download goes on either way, so one cut short needs only its name (note_out).
     """
     out = task.out
     if task.file_path and path_inside(task.save_dir, task.file_path):
         out = os.path.basename(task.file_path)          # the name aria2 gave it the last time
-    options = {'dir': task.save_dir, 'continue': 'true' if task.done or task.file_path else 'false'}
+    options = {'dir': task.save_dir, 'continue': 'true' if task.file_path else 'false'}
     if out:
         options['out'] = './' + out
     return options
+
+
+def note_out(task: Task, reported: list) -> bool:
+    """Keep the name aria2 gave a plain download that is running, which is another than asked for
+    when that was taken: after a restart it is to go on with its own file. True if it changed."""
+    path = path_inside(task.save_dir, reported[0] or '') if reported else ''
+    if not path or os.path.basename(path) == task.out:
+        return False
+    task.out = os.path.basename(path)
+    return True
 
 
 def note_reported(task: Task, reported: list) -> bool:

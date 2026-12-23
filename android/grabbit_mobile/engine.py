@@ -22,7 +22,7 @@ from grabbit import ondisk
 from grabbit.aria2rpc import Aria2Error, Aria2Process
 from grabbit.tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
                            CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, direct_options,
-                           note_file, note_reported, remove_empty_folders, task_paths)
+                           note_file, note_out, note_reported, remove_empty_folders, task_paths)
 from grabbit.torrentmeta import parse_torrent, select_file_spec
 from grabbit.util import human_size, ipv6_available, path_inside, safe_filename, sweep_clips
 
@@ -98,6 +98,7 @@ class MobileEngine:
         self._media_queue: list = []
         self._media_gids: dict = {}
         self._held: set = set()             # what hold() stopped, to start again
+        self._named: set = set()            # gids whose file's name aria2 was asked for (_note_out)
         self._retry_at: dict = {}           # task id -> when a failed video goes again
         self._looks: dict = {}              # task id -> the look at its files under way (ondisk)
 
@@ -492,6 +493,7 @@ class MobileEngine:
     def _add_uri(self, task: Task, paused: bool = False):
         paused = self._hold_new(task, paused)
         options = {**direct_options(task), 'gid': self._gid(task)}
+        self._named.discard(options['gid'])
         connections = task.media.get('connections')
         if connections:
             # Asked to slow down once already (THROTTLED_SIGNS).
@@ -966,6 +968,8 @@ class MobileEngine:
                 task.state = State.SEEDING
             else:
                 task.state = State.DOWNLOADING
+                if task.done and task.kind in (KIND_HTTP, KIND_IMAGE) and task.gid not in self._named:
+                    self._note_out(task)
         elif state == 'waiting':
             task.state = State.QUEUED
         elif state == 'paused':
@@ -1015,6 +1019,15 @@ class MobileEngine:
         # is the same promise.
         self.start_torrent_from_metadata(task, paused=True)
         self.on_message('info', f'{task.name} ({human_size(task.total)}). Tap to start.')
+
+    def _note_out(self, task: Task):
+        """Ask aria2, once, under what name a running download is being saved."""
+        try:
+            files = self.client.call('aria2.getFiles', task.gid) or []
+        except Aria2Error:
+            return
+        self._named.add(task.gid)
+        note_out(task, [entry.get('path') for entry in files])
 
     def _note_files(self, task: Task):
         """Where aria2 says the files are, asked before it forgets the download."""

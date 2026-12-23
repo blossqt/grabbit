@@ -22,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'android'))
 
 from grabbit import ondisk, paths  # noqa: E402
 from grabbit.tasks import (KIND_HTTP, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT, State, Task,  # noqa: E402
-                           TaskStore, direct_options, note_reported, remove_empty_folders, shown_path,
-                           task_paths)
+                           TaskStore, direct_options, note_out, note_reported, remove_empty_folders,
+                           shown_path, task_paths)
 from grabbit.torrentmeta import parse_torrent  # noqa: E402
 from grabbit.util import path_inside  # noqa: E402
 
@@ -490,10 +490,22 @@ class EngineTests(Folders):
     def test_a_new_download_never_goes_on_from_a_file_there(self):
         task = Task(kind=KIND_HTTP, save_dir=self.saves, out='x.zip')
         self.assertEqual(direct_options(task), {'dir': self.saves, 'continue': 'false', 'out': './x.zip'})
-        task.done = 10
-        self.assertEqual(direct_options(task)['continue'], 'true')
-        task.file_path = os.path.join(self.saves, 'x.1.zip')
-        self.assertEqual(direct_options(task)['out'], './x.1.zip')
+        task.done = 10              # cut short: its control file is what it goes on from
+        self.assertTrue(note_out(task, [os.path.join(self.saves, 'x.1.zip')]))
+        self.assertFalse(note_out(task, [os.path.join(self.saves, 'x.1.zip')]))
+        self.assertFalse(note_out(task, [os.path.join(self.root, 'y.zip')]))
+        self.assertEqual(direct_options(task), {'dir': self.saves, 'continue': 'false', 'out': './x.1.zip'})
+        task.file_path = os.path.join(self.saves, 'x.2.zip')
+        self.assertEqual(direct_options(task), {'dir': self.saves, 'continue': 'true', 'out': './x.2.zip'})
+
+    def test_the_phone_notes_the_name_a_download_runs_under(self):
+        engine = self.mobile()
+        task = engine.store.add(Task(kind=KIND_HTTP, save_dir=self.saves, out='x.zip', gid='1'))
+        files = [{'path': os.path.join(self.saves, 'x.1.zip')}]
+        with mock.patch.object(engine.client, 'call', return_value=files, create=True) as call:
+            for done in ('0', '5', '9'):
+                engine._apply(task, {'status': 'active', 'completedLength': done, 'totalLength': '10'})
+        self.assertEqual((task.out, call.call_count), ('x.1.zip', 1))
 
     def test_the_phone_lists_only_inside(self):
         from grabbit_mobile.files import finished_files

@@ -20,7 +20,7 @@ from .aria2rpc import Aria2Client, Aria2Error, Aria2Process
 from .paths import find_tool, logs_dir, torrents_dir
 from .tasks import (KIND_HTTP, KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT,
                     BUSY_STATES, CANT_PAUSE_NOTE, FINISHED_STATES, State, Task, TaskStore, direct_options,
-                    note_file, note_reported, remove_empty_folders, task_paths)
+                    note_file, note_out, note_reported, remove_empty_folders, task_paths)
 from .torrentmeta import parse_magnet, parse_torrent, select_file_spec
 from .util import (ipv6_available, path_inside, safe_filename, send_to_recycle_bin, site_name, sweep_clips,
                    unique_path)
@@ -90,6 +90,7 @@ class Engine(QObject):
         self._looks: dict = {}             # task_id -> the look at its files under way (ondisk)
         self._clearing: list = []          # folders a removed download's file is being deleted from
         self._held: set = set()            # task_ids waiting for that before they start
+        self._named: set = set()           # gids whose file's name aria2 was asked for (_note_out)
 
         self._snapshot_ready.connect(self._apply_snapshot)
         self._media_event.connect(self._on_media_event)
@@ -350,6 +351,7 @@ class Engine(QObject):
         if self._wait_for_clearing(task, functools.partial(self._add_uri_task, task)):
             return
         options = {**direct_options(task), 'gid': _gid_for(task)}
+        self._named.discard(options['gid'])
         if task.headers:
             options['header'] = list(task.headers)
         if task.checksum:
@@ -903,6 +905,9 @@ class Engine(QObject):
                     finished.append(task.id)
             else:
                 task.state = State.DOWNLOADING
+                if task.done and task.kind in (KIND_HTTP, KIND_IMAGE) and task.gid not in self._named:
+                    self._named.add(task.gid)
+                    self._note_out(task)
         elif state == 'waiting':
             task.state = State.QUEUED
         elif state == 'paused':
@@ -941,6 +946,17 @@ class Engine(QObject):
     def _forget(self, gid: str):
         if gid:
             self._submit(lambda: self.client.call('aria2.removeDownloadResult', gid))
+
+    def _note_out(self, task: Task):
+        """Ask aria2, once, under what name a running download is being saved."""
+        def apply(files):
+            if note_out(task, [f.get('path') for f in files]):
+                self.store.mark_dirty()
+
+        def work(gid=task.gid):
+            self._deferred_result.emit(apply, self.client.call('aria2.getFiles', gid) or [])
+
+        self._submit(work)
 
     def _resolve_file_path(self, task: Task):
         """Ask aria2 where the finished download actually landed."""
