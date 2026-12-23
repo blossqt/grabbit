@@ -48,6 +48,7 @@ class Site(BaseHTTPRequestHandler):
     Site.mended), /gone... (404), /broken... (not a picture), /cut... (stops part way, once)."""
 
     seen = []
+    files = {}
     go = threading.Event()
     mended = False
 
@@ -58,7 +59,7 @@ class Site(BaseHTTPRequestHandler):
         path = self.path
         Site.seen.append(path)
         first = Site.seen.count(path) == 1
-        data = picture()
+        data = Site.files.get(path) or picture()
         try:
             if path.startswith('/slow'):
                 Site.go.wait(5)
@@ -283,11 +284,11 @@ class Pictures(Case):
 
     def test_one_picture_a_frame_and_little_of_the_interface_thread(self):
         where, per_frame, spent = [], [], []
-        decode = choose.small
+        cut = choose.square
 
-        def small(data, side):
+        def square(data, side):
             where.append(threading.current_thread() is threading.main_thread())
-            return decode(data, side)
+            return cut(data, side)
 
         real = choose.upload
 
@@ -298,14 +299,53 @@ class Pictures(Case):
             per_frame.append(Clock.frames)
             return texture
 
-        with mock.patch.object(choose, 'small', small), mock.patch.object(choose, 'upload', upload):
+        with mock.patch.object(choose, 'square', square), mock.patch.object(choose, 'upload', upload):
             page = self.grid([f'/ok/{n}' for n in range(6)])
             time.sleep(1.0)                 # they all arrive during one long frame
             frames(until=lambda: all(map(self.shown, page.tiles)))
-        self.assertNotIn(True, where)
+        self.assertEqual(where, [False] * 6)
         self.assertEqual(len(per_frame), len(set(per_frame)), 'two textures in one frame')
         print(f'\n  interface thread per tile: {1000 * sum(spent) / len(spent):.2f} ms, '
               f'worst {1000 * max(spent):.2f} ms', file=sys.stderr)
+
+    def test_a_tile_keeps_no_more_of_a_picture_than_it_shows(self):
+        """A square the width of the tile: the middle of the picture, as the tile showed it
+        before, and nothing enlarged."""
+        def banded(width, height):
+            whole = Image.new('RGB', (width, height), (255, 0, 0))
+            side, along = min(width, height), 1 if height > width else 0
+            middle = [0, 0]
+            middle[along] = (max(width, height) - side) // 2
+            whole.paste((0, 255, 0), (*middle, middle[0] + side, middle[1] + side))
+            out = io.BytesIO()
+            whole.save(out, 'JPEG', quality=95)
+            return out.getvalue()
+
+        sizes = {'/tall': (1080, 1920), '/wide': (1920, 1080), '/tiny': (60, 40)}
+        kept = []
+        real = choose.upload
+
+        def upload(decoded):
+            kept.append(decoded)
+            return real(decoded)
+
+        with mock.patch.object(Site, 'files', {p: banded(*size) for p, size in sizes.items()}), \
+                mock.patch.object(choose, 'upload', upload):
+            page = self.grid(list(sizes))
+            frames(until=lambda: all(map(self.shown, page.tiles)))
+        tile_width = page.tiles[0].width
+        for tile in page.tiles:
+            width, height = tile._picture.texture.size
+            self.assertEqual(width, height)
+            self.assertLessEqual(width, tile_width + 1, tile.item.key)
+            pixels = tile._picture.texture.pixels
+            for start in range(0, len(pixels), 4 * max(1, width * height // 40)):
+                red, green = pixels[start], pixels[start + 1]
+                self.assertTrue(green > 200 and red < 60, f'{tile.item.key}: the edges are showing')
+        self.assertEqual(page.tiles[2]._picture.texture.size, (40, 40), 'not enlarged')
+        total = sum(width * height * 3 for width, height, *_ in kept)
+        print(f'\n  tile {tile_width:.0f} px: textures {[d[:2] for d in kept]}, '
+              f'{total / 1e6:.2f} MB', file=sys.stderr)
 
     def test_decoded_apart_looks_as_it_did(self):
         data = picture(64, 32)

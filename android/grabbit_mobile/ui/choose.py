@@ -248,12 +248,12 @@ def upload(decoded):
 
 
 def load_picture(url: str, headers: dict, side: int = 0, cancelled=lambda: False):
-    """A picture fetched and decoded, on a worker thread. `side` shrinks it to a
-    tile; without one it is only shrunk if too large to draw."""
+    """A picture fetched and decoded, on a worker thread. `side` cuts it down to
+    a tile; without one it is only shrunk if too large to draw."""
     data = fetch_picture(url, headers, cancelled)
     if cancelled():
         raise Stopped()
-    data = small(data, side) if side else drawable(data)
+    data = square(data, side) if side else drawable(data)
     decoded = decode(data)
     if not side and not isinstance(decoded, bytes) and max(decoded[:2]) > LARGEST:
         decoded = decode(small(data, LARGEST // 2))
@@ -267,7 +267,13 @@ def small(data: bytes, side: int) -> bytes:
     return _to_jpeg(data, side)
 
 
-def _to_jpeg(data: bytes, side: int = 0) -> bytes:
+def square(data: bytes, side: int) -> bytes:
+    """The middle square of a picture, at most `side` pixels across: all a tile
+    shows of it, so all that is kept in memory for one."""
+    return _to_jpeg(data, side, crop=True)
+
+
+def _to_jpeg(data: bytes, side: int = 0, crop: bool = False) -> bytes:
     import subprocess
     from grabbit.paths import find_tool
     from grabbit.util import CREATE_NO_WINDOW
@@ -276,6 +282,9 @@ def _to_jpeg(data: bytes, side: int = 0) -> bytes:
         return data
     shrink = ['-vf', f"scale=w='if(lt(iw,ih),min({side},iw),-2)':h='if(lt(iw,ih),-2,min({side},ih))'"
               ] if side else []
+    if crop:
+        shrink = ['-vf', f"crop=w='min(iw,ih)':h='min(iw,ih)':exact=1,"
+                         f"scale=w='min({side},iw)':h='min({side},iw)'"]
     result = subprocess.run([ffmpeg, '-v', 'error', '-i', 'pipe:0', '-frames:v', '1', *shrink,
                              '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '3', 'pipe:1'],
                             input=data, capture_output=True, timeout=30,
@@ -863,7 +872,9 @@ class ChoosePage(Entrance, ModalView):
 
         if _img_sdl2 is not None:
             _img_sdl2.init()                    # here, before the workers decode
-        self._tile_loader = TileLoader(side=int(max(Window.width / 2, dp(120))))
+        # The width a tile will have: the page's, less its sides and the gaps.
+        inside = Window.width - self.column.padding[0] - self.column.padding[2]
+        self._tile_loader = TileLoader(side=max(1, int((inside - 2 * GRID_GAP) / 3)))
         for tile in self.tiles:
             if not tile.urls:
                 tile.show_missing()

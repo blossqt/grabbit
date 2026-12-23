@@ -5,6 +5,8 @@ instead of Qt. It shows one download when one is selected and everything at
 once otherwise, which is what makes it worth the room it takes up.
 """
 
+import time
+
 from kivy.graphics import Color, Line, Mesh
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
@@ -19,6 +21,16 @@ from . import theme
 from .widgets import Card
 
 GLOBAL = ''
+# Ticks come a second apart, and a busy moment makes one a little late: only a
+# longer silence than this is time the app was away.
+AWAY = 2.5
+
+
+def _seconds() -> float:
+    """A clock that runs on while the phone sleeps, which monotonic() does not
+    on Android."""
+    boot = getattr(time, 'CLOCK_BOOTTIME', None)
+    return time.clock_gettime(boot) if boot is not None else time.monotonic()
 
 
 class Plot(Widget):
@@ -94,9 +106,23 @@ class Histories:
     def __init__(self, samples: int = 120):
         self._samples = samples
         self._history = {GLOBAL: SpeedHistory(samples)}
+        self._pushed = None             # when push() was last called
 
     def push(self, down: int, up: int = 0):
+        """The newest sample of everything at once; called first each second."""
+        self._pass_time()
         self._history[GLOBAL].push(down, up)
+
+    def _pass_time(self):
+        """Nothing is sampled while the app is off screen. The seconds missed go
+        in as zeros, so what was drawn before stays as old as it is."""
+        now, last = _seconds(), self._pushed
+        self._pushed = now
+        if last is None or now - last < AWAY:
+            return
+        for _ in range(min(self._samples, round(now - last) - 1)):
+            for history in self._history.values():
+                history.push(0, 0)
 
     def push_tasks(self, store):
         live = {GLOBAL}

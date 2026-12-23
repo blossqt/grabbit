@@ -192,13 +192,32 @@ class TaskRow(Card):
             self.set_fill(fill)
         self._arrange()
 
+    def _buttons(self):
+        """The icon buttons, those on the row just now or not."""
+        return self.toggle_button, self.share_button, self.details_button, self.remove_button
+
     def in_use(self) -> bool:
         """A finger is on it, so it cannot be given to another download yet."""
         if self._pressing is not None and self._pressing.time_end == -1:
             return True
-        return any(button.state == 'down' for button in
-                   (self.title, self.detail, self.toggle_button, self.share_button,
-                    self.details_button, self.remove_button))
+        return any(button.state == 'down' for button in (self.title, self.detail, *self._buttons()))
+
+    def landing(self):
+        """What a finger coming down on the row means to act on: the download, and
+        what its pause button did then."""
+        return self.task_id, self.toggle_button.kind
+
+    def _moved_on(self, touch, button=None) -> bool:
+        """Whether the row is no longer what the finger came down on: its download
+        gone from the list or another in its place, or - for the pause button -
+        the button now does something else."""
+        if not self.task_id:
+            return True
+        landed = touch.ud.get('grabbit.landed') if touch is not None else None
+        if landed is None:
+            return False
+        task_id, kind = landed
+        return task_id != self.task_id or (button is self.toggle_button and kind != button.kind)
 
     def reset(self):
         """Forget the download it showed, once off the list, ready for another."""
@@ -206,7 +225,10 @@ class TaskRow(Card):
             self._hold[1].cancel()
             self._hold = None
         self._pressing = None
-        self.ripple.release()
+        for effect in (self.ripple, *(button.ripple for button in self._buttons())):
+            effect.release()            # which only starts it fading
+            Animation.cancel_all(effect)
+            effect.glow = 0
         Animation.cancel_all(self, 'opacity')
         self.opacity = 1
         self.task_id, self._shown = '', None
@@ -223,8 +245,7 @@ class TaskRow(Card):
         else:
             wanted = [self.share_button if self.complete else self.toggle_button,
                       self.details_button, self.remove_button]
-        buttons = (self.toggle_button, self.share_button, self.details_button,
-                   self.remove_button)
+        buttons = self._buttons()
         if [w for w in reversed(self.heading.children) if w in buttons] == wanted:
             return
         for button in buttons:
@@ -238,16 +259,17 @@ class TaskRow(Card):
         touch = button.last_touch
         if touch is not None and touch.ud.get('grabbit.held'):
             return
-        if action is not None:
+        if action is not None and not self._moved_on(touch, button):
             action(self.task_id)
 
     # ------------------------------------------------------------- touches
     def on_touch_down(self, touch):
         if not self.collide_point(*touch.pos) or touch.is_mouse_scrolling:
             return super().on_touch_down(touch)
-        buttons = (self.toggle_button, self.share_button, self.details_button,
-                   self.remove_button)
-        if not any(b.parent is not None and b.collide_point(*touch.pos) for b in buttons):
+        # The list has noted this as the finger landed (TaskList._landed); a
+        # touch that came straight here lands now.
+        touch.ud.setdefault('grabbit.landed', self.landing())
+        if not any(b.parent is not None and b.collide_point(*touch.pos) for b in self._buttons()):
             self._pressing = touch
             self.ripple.press(touch.pos)
         if self.choosing is not None:
@@ -267,7 +289,8 @@ class TaskRow(Card):
             self._hold = None
         if touch.grab_current is self:
             touch.ungrab(self)
-            if self.choosing is not None and self.collide_point(*touch.pos) and self._on_choose:
+            if (self.choosing is not None and self.collide_point(*touch.pos) and self._on_choose
+                    and not self._moved_on(touch)):
                 self._on_choose(self.task_id)
             return True
         return super().on_touch_up(touch)
@@ -285,8 +308,8 @@ class TaskRow(Card):
                 return                  # lifted, or already picking
             moved = ((touch.sx - start[0]) * Window.width) ** 2 + (
                 (touch.sy - start[1]) * Window.height) ** 2
-            if moved > WANDER ** 2:
-                return                  # a scroll, not a press
+            if moved > WANDER ** 2 or self._moved_on(touch):
+                return                  # a scroll, not a press - or another download now
             touch.ud['grabbit.held'] = True
             if self._on_hold is not None:
                 self._on_hold(self.task_id)
@@ -316,8 +339,13 @@ class TaskList(Widget):
         self._built = (0, 0)        # the places rows were last made for
         self._new = set()           # downloads just added, to fade in
         self._changing = False
+        # How far down the screen's top is, and the window that was so in: how
+        # far below the top of the app's window, and how tall.
+        self._at, self._gap, self._tall = 0.0, 0.0, scroll.height
+        self._settle = Clock.create_trigger(self._stay, -1)
         self.bind(pos=self._place, size=self._place)
-        scroll.bind(scroll_y=self._look, height=self._look)
+        scroll.bind(scroll_y=self._look, height=self._look, on_touch_down=self._landed)
+        scroll.bind(scroll_y=self._scrolled_to, pos=self._settle, size=self._settle)
 
     def set_order(self, ids, new=()):
         """The list is now these. What was at the top of the screen stays
@@ -346,6 +374,10 @@ class TaskList(Widget):
         self.update()
 
     def to_top(self):
+        effect = self.scroll.effect_y
+        if effect is not None:
+            effect.velocity = 0         # a fling would carry on from there
+            effect.trigger_velocity_update.cancel()
         self._go(0, self.height)
 
     def update(self):
@@ -368,6 +400,34 @@ class TaskList(Widget):
         effect = self.scroll.effect_y
         if effect is not None and room > 0:
             effect.value = effect.max * scroll_y
+        self._at = min(max(offset, 0), max(room, 0))
+
+    def _scrolled_to(self, *_):
+        # Not while the window has just changed size: _stay has yet to see to
+        # where that left it.
+        if not self._changing and self.scroll.height == self._tall:
+            self._at = self._offset()
+
+    def _stay(self, *_):
+        """The window onto the list has moved or changed size - for a banner,
+        the graph, the buttons for what is picked: the rows stay where they were
+        on screen. At the top of the list it stays at the top."""
+        gap = Window.height - self.scroll.top
+        offset = self._at + gap - self._gap if self._at >= 1 else 0
+        self._gap, self._tall = gap, self.scroll.height
+        self._changing = True
+        self._go(offset, self.height)
+        self._changing = False
+        self._sync(force=True)
+
+    def _landed(self, scroll, touch):
+        """Note which download a finger came down on. The list hands the touch to
+        a row a moment later, and by then another may be in that place."""
+        if touch.is_mouse_scrolling or not scroll.collide_point(*touch.pos):
+            return
+        x, y = scroll.to_local(*touch.pos)
+        row = next((row for row in self.rows.values() if row.collide_point(x, y)), None)
+        touch.ud['grabbit.landed'] = row.landing() if row is not None else ('', '')
 
     def _look(self, *_):
         if not self._changing:
@@ -407,8 +467,11 @@ class TaskList(Widget):
     def _retire(self, task_id):
         row = self.rows.pop(task_id)
         self.remove_widget(row)
+        # One with a finger on it is dropped: given to another download, the
+        # finger lifting would act on that one.
+        pressed = row.in_use()
         row.reset()
-        if len(self._spare) < SPARES:
+        if not pressed and len(self._spare) < SPARES:
             self._spare.append(row)
 
     def _place(self, *_):

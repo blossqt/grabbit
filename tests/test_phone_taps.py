@@ -51,6 +51,14 @@ def frames(seconds=0.0):
         time.sleep(0.005)
 
 
+def faded(effect, seconds=5.0):
+    """Frames until a ripple has gone. A frame can take long enough to show that
+    a set wait ends before the fade has been given its time."""
+    began = time.perf_counter()
+    while effect.glow and time.perf_counter() - began < seconds:
+        frames(0.02)
+
+
 class Finger(MotionEvent):
     count = 0
 
@@ -206,7 +214,7 @@ class Taps(unittest.TestCase):
         frames(0.2)
         self.assertEqual(len(self.button.pressed), 1)
         touch.up()
-        frames(0.6)
+        faded(self.button.ripple)
         self.assertEqual((len(self.button.released), self.button.ripple.glow), (1, 0))
 
     def test_a_quick_tap_still_shows(self):
@@ -217,7 +225,7 @@ class Taps(unittest.TestCase):
             frames(0.01)
             seen = max(seen, self.button.ripple.glow)
         self.assertGreater(seen, 0.6)
-        frames(0.6)
+        faded(self.button.ripple)
         self.assertEqual(self.button.ripple.glow, 0)
 
     def test_a_scroll_is_not_a_tap(self):
@@ -349,7 +357,7 @@ class Taps(unittest.TestCase):
             frames(0.17)
             self.assertGreater(row.ripple.glow, 0)
             touch.up()
-            frames(0.7)
+            faded(row.ripple)
             self.assertEqual((row.ripple._pressed, row.ripple.glow), (False, 0))
 
     def test_a_row_moved_from_under_a_resting_finger_does_not_stay_lit(self):
@@ -364,7 +372,7 @@ class Taps(unittest.TestCase):
         frames(0.25)
         self.assertFalse(row.ripple._pressed)
         touch.up()
-        frames(0.7)
+        faded(row.ripple)
         self.assertEqual(row.ripple.glow, 0)
 
     def test_a_row_moved_just_before_a_tap_lifts_does_not_stay_lit(self):
@@ -376,7 +384,7 @@ class Taps(unittest.TestCase):
         self.column.height += gap.height
         frames(0.02)
         touch.up()
-        frames(0.7)
+        faded(row.ripple)
         self.assertEqual((row.ripple._pressed, row.ripple.glow), (False, 0))
 
     def test_falling_petals_leave_the_frame_rate_at_rest(self):

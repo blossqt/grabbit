@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -180,6 +181,21 @@ def finger(widget, held=0.0, slide=0.0):
     frames(3)
 
 
+def press(widget):
+    """A finger coming down on a widget, and staying there."""
+    x, y = widget.to_window(*widget.center)
+    touch = Tap('test', 1, [x / Window.width, y / Window.height], is_touch=True, type_id='touch')
+    EventLoop.post_dispatch_input('begin', touch)
+    EventLoop.idle()
+    return touch
+
+
+def lift(touch):
+    touch.update_time_end()
+    EventLoop.post_dispatch_input('end', touch)
+    frames(3, 0.1)
+
+
 class App(unittest.TestCase):
     count = 200
 
@@ -236,7 +252,7 @@ class Windowed(App):
         until(lambda: not effect.velocity and not effect.overscroll, 20)
         frames()
         self.assertTrue(self.seen(), 'there are rows where the list came to rest')
-        self.assertNotEqual(self.seen()[0][0], before)
+        self.assertNotEqual(self.seen()[0][0], before, (self.app.scroll.scroll_y, self.app.list._at, effect.value))
         self.assertTrue(all(self.app._rows[i].title.text for i, _ in self.seen()))
 
     def test_select_all_takes_every_match_made_into_a_row_or_not(self):
@@ -489,6 +505,232 @@ class States(App):
         app.engine.failing = ''
         app.refresh()
         self.assertIsNone(app.trouble.parent)
+
+
+class Pressed(App):
+    """A finger is on a row when the list changes under it: nothing is done to the download that
+    has its place now."""
+
+    count = 40
+    ACTIONS = ('select_task', 'open_task', 'toggle_task', 'confirm_remove', 'share_tasks',
+               'open_details', 'start_choosing', 'toggle_chosen')
+
+    def setUp(self):
+        self.calls, self.arrivals = [], 0
+        for name in self.ACTIONS:
+            def noted(app, *args, name=name):
+                self.calls.append((name, args))
+
+            patch = mock.patch.object(phone.GrabbitApp, name, noted)
+            patch.start()
+            self.addCleanup(patch.stop)
+        super().setUp()
+
+    def top(self, state):
+        """The download at the top of the list, in this state."""
+        task_id = self.app.list.order[0]
+        self.app.engine.store.get(task_id).state = state
+        self.app.refresh()
+        frames()
+        return task_id, self.app._rows[task_id]
+
+    def replace(self, task_id, new=True):
+        """The download leaves the list - and, with new, another arrives in its place."""
+        self.app.engine.store.remove(task_id)
+        if new:
+            self.arrivals += 1          # never the id of one that went before
+            self.app.engine.store.add(task(4999 + self.arrivals, State.PAUSED))
+        self.app.refresh()
+
+    def test_lifting_from_a_row_whose_download_has_gone_does_nothing(self):
+        for name, state in (('title', State.PAUSED), ('detail', State.PAUSED), ('title', State.COMPLETED),
+                            ('toggle_button', State.PAUSED), ('share_button', State.COMPLETED),
+                            ('details_button', State.PAUSED), ('remove_button', State.PAUSED)):
+            for held in (0.4, 0.0):     # handed on to the row, and still with the list
+                for new in (True, False):
+                    with self.subTest(button=name, state=state, held=held, new=new):
+                        stop(self.app)
+                        self.app = start(self.count)
+                        self.addCleanup(stop, self.app)
+                        frames(4)
+                        task_id, row = self.top(state)
+                        self.calls.clear()
+                        touch = press(getattr(row, name))
+                        if held:
+                            frames(1, held)
+                        self.replace(task_id, new)
+                        frames(2)
+                        lift(touch)
+                        self.assertEqual(self.calls, [])
+
+    def test_a_row_taken_from_under_a_finger_is_not_given_to_another_download(self):
+        task_id, row = self.top(State.PAUSED)
+        touch = press(row.toggle_button)
+        frames(1, 0.4)
+        self.replace(task_id)
+        frames()
+        self.assertIsNot(self.app._rows['t05000'], row)
+        self.assertNotIn(row, self.app.list._spare)
+        lift(touch)
+
+    def test_a_rest_on_a_row_whose_download_has_gone_picks_nothing(self):
+        for held in (0.3, 0.0):
+            with self.subTest(held=held):
+                task_id = self.app.list.order[0]
+                self.calls.clear()
+                touch = press(self.app._rows[task_id].title)
+                if held:
+                    frames(1, held)
+                self.app.engine.store.remove(task_id)
+                self.app.refresh()
+                frames(1, 0.8)
+                lift(touch)
+                self.assertEqual(self.calls, [])
+
+    def test_picking_a_tap_on_a_row_whose_download_has_gone_picks_nothing(self):
+        app = self.app
+        app.choose_bar, app.choose_actions = app._build_choose_bar(), app._build_choose_actions()
+        app.choosing, app.chosen = True, {app.list.order[3]}
+        app.refresh()
+        frames()
+        for held in (0.3, 0.0):
+            with self.subTest(held=held):
+                task_id = app.list.order[0]
+                self.calls.clear()
+                touch = press(app._rows[task_id].title)
+                if held:
+                    frames(1, held)
+                self.replace(task_id)
+                frames(2)
+                lift(touch)
+                self.assertEqual(self.calls, [])
+
+    def test_a_pause_button_that_became_something_else_under_the_finger_does_nothing(self):
+        for held in (0.4, 0.0):
+            with self.subTest(held=held):
+                task_id, row = self.top(State.DOWNLOADING)
+                self.calls.clear()
+                touch = press(row.toggle_button)
+                if held:
+                    frames(1, held)
+                self.app.engine.store.get(task_id).state = State.PAUSED      # pause is now play
+                self.app.refresh()
+                lift(touch)
+                self.assertEqual(self.calls, [])
+
+    def test_a_tap_on_a_row_that_stayed_still_acts(self):
+        task_id, row = self.top(State.PAUSED)
+        self.calls.clear()
+        finger(row.toggle_button)
+        finger(row.remove_button, held=0.3)
+        self.assertEqual(self.calls, [('toggle_task', (task_id,)), ('confirm_remove', (task_id,))])
+
+    def test_a_row_given_another_download_shows_no_glow_of_the_last(self):
+        task_id, row = self.top(State.PAUSED)
+        ripples = [row.ripple] + [button.ripple for button in (row.toggle_button, row.share_button,
+                                                              row.details_button, row.remove_button)]
+        for effect in ripples:
+            effect.press(row.center)
+        until(lambda: all(effect.glow == 1 for effect in ripples))
+        ripples[1].release()            # one already fading, the others still lit
+        self.replace(task_id)
+        self.assertIs(self.app._rows['t05000'], row, 'the row is used again')
+        self.assertEqual([effect.glow for effect in ripples], [0] * len(ripples))
+        frames(3, 0.2)
+        self.assertEqual([effect.glow for effect in ripples], [0] * len(ripples))
+
+
+class Fling(App):
+    count = 1000
+
+    def fling(self):
+        self.scroll_to(0.6)
+        effect = self.app.scroll.effect_y
+        finger(self.app.scroll, slide=300)
+        self.assertTrue(effect.velocity, 'still moving')
+        return effect
+
+    def test_a_filter_chosen_during_a_fling_stays_at_the_top(self):
+        effect = self.fling()
+        self.app._choose_status('completed')
+        frames(5, 0.5)
+        self.assertEqual(self.app.scroll.scroll_y, 1.0)
+        self.assertEqual(effect.velocity, 0)
+        self.assertEqual(self.seen()[0][0], self.app.list.order[0])
+
+    def test_news_during_a_fling_does_not_stop_it(self):
+        effect = self.fling()
+        self.app.engine.store.add(task(5000, State.QUEUED))
+        self.app.refresh()
+        self.assertTrue(effect.velocity)
+
+
+class Moved(App):
+    """What appears around the list leaves the rows on screen where they were."""
+
+    count = 100
+
+    def stays(self, change):
+        before = dict(self.seen())
+        change()
+        frames(5, 0.3)
+        after = self.seen()
+        self.assertGreater(len(after), 2)
+        for task_id, y in after:
+            if task_id in before:
+                self.assertLessEqual(abs(y - before[task_id]), 1, task_id)
+        self.assertTrue(set(before) & {task_id for task_id, _ in after})
+
+    def trouble(self, text):
+        self.app.engine.failing = text
+        self.app.refresh()
+
+    def test_trouble_coming_and_going(self):
+        self.scroll_to(0.5)
+        self.stays(lambda: self.trouble('The downloader is not responding.'))
+        self.stays(lambda: self.trouble(''))
+
+    def test_the_update_banner_coming_and_going(self):
+        self.scroll_to(0.5)
+        answer = mock.Mock(available=True, latest='99.0')
+        self.stays(lambda: self.app.show_update(answer))
+        self.stays(lambda: self.app.show_update(None))
+
+    def test_the_buttons_for_what_is_picked(self):
+        self.scroll_to(0.5)
+        self.stays(lambda: self.app.start_choosing(self.seen()[2][0]))
+        self.stays(self.app.stop_choosing)
+
+    def test_at_the_top_it_stays_at_the_top(self):
+        self.trouble('The downloader is not responding.')
+        frames(5, 0.3)
+        self.assertEqual(self.app.scroll.scroll_y, 1.0)
+        self.assertEqual(self.seen()[0][0], self.app.list.order[0])
+
+
+class Updating(App):
+    count = 3
+
+    def test_no_banner_while_that_update_is_downloading(self):
+        app = self.app
+        answer = mock.Mock(available=True, latest='99.0', error='')
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def download(*_):
+            release.wait(10)
+            raise updates.UpdateError('The download failed. Try again.')
+
+        with mock.patch.object(updates, 'download', download):
+            app.show_update(answer)
+            app._get_update()
+            app._on_update_checked(answer, manual=False)
+            self.assertIsNone(app.update_banner.parent)
+            app._on_update_checked(answer, manual=True)
+            self.assertIsNone(app.update_banner.parent)
+            release.set()
+            until(lambda: not app._updating)
+        self.assertIs(app.update_banner.parent, app.update_slot, 'it failed: offered again')
 
 
 class Around(App):

@@ -225,6 +225,7 @@ class GrabbitApp(App):
         self._update_answer = None
         self._update_declined = set()       # "Later", until Grabbit next starts
         self._update_checking = False
+        self._updating = False              # one is being downloaded and handed on
         self._last_update_check = 0.0
         self.update_banner = None
         self.update_slot = BoxLayout(size_hint_y=None, height=0)
@@ -876,6 +877,10 @@ class GrabbitApp(App):
     # -------------------------------------------------------------- updates
     def show_update(self, answer):
         """Show the banner for a check that found a newer Grabbit, or clear it."""
+        # A check can answer while that update is already on its way, when the
+        # banner's Get it would do nothing.
+        if self._updating and answer is not None:
+            return
         self._update_answer = answer if answer is not None and answer.available else None
         self.update_slot.clear_widgets()
         if self._update_answer is None:
@@ -947,7 +952,7 @@ class GrabbitApp(App):
         and hand it to Android's installer - which asks to confirm, as it must.
         If that cannot be done, the browser fetches it instead."""
         answer = self._update_answer
-        if answer is None or answer.asset is None or getattr(self, '_updating', False):
+        if answer is None or answer.asset is None or self._updating:
             return
         self._updating, self._installing_answer = True, answer
         self.show_update(None)
