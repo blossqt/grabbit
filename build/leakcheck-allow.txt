@@ -3,3 +3,7 @@
 sha256:cf101fc0a6a1b851a6a983c81748c3bd1401648d465ef39e71f31a6511e512bf  # app/grabbit/ui/backdrop.jpg: the glass backdrop
 sha256:fd35794216704adadbc8f9cdeb8eec3ac3efc13918e246f9b35d3e8055685d7b  # build/android/icon.png: the icon
 sha256:cdf0f047f6903812519cf68fd4a6855af513ac384f64acdbe76523d80cdd378e  # build/android/presplash.png: the start-up picture
+sha256:b1b34bee142598af6d5bafc3cb06daa1253b0a11a8962f0b16ac4e8d40220bc2  # android/grabbit_mobile/ui/blossom_light.png: the phone's blossom
+sha256:23de02b3196117391f5e66c6bfcb534157495914199079eb47afcc3d025590e8  # android/grabbit_mobile/ui/blossom_dark.png: the phone's blossom
+sha256:6b9be40f319fcc6b2bfbe9be2f7d70057381dbb9a8e360294b21ff1fce63bfdc  # android/grabbit_mobile/ui/petals_light.png: the phone's blossom
+sha256:c63008ed31f78bb9ab9472e578c7a5d0a217e167318e4f5cc84386a2119d7b1a  # android/grabbit_mobile/ui/petals_dark.png: the phone's blossom
