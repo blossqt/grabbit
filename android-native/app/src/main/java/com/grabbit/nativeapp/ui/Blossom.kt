@@ -124,7 +124,7 @@ fun Blossom(modifier: Modifier = Modifier, moving: () -> Boolean = { true }) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 if (mayMove() && allowed(context)) {
-                    frame = (frame + 1) % file.frames
+                    Flowers.frame = (Flowers.frame + 1) % file.frames
                     show(Flowers.frame)
                     delay(1000L / file.fps)
                 } else {
