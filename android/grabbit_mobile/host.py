@@ -41,6 +41,10 @@ QUERIES = {'aria2.getFiles', 'aria2.getPeers', 'aria2.tellStatus', 'aria2.getSer
 INDEXED = 'indexed'
 
 
+class _Stopping(Exception):
+    """Asked for a download while ending: the next downloader is to have it."""
+
+
 class Host:
     """The engine, a socket for the window, and the rules for ending.
 
@@ -63,6 +67,7 @@ class Host:
         self.messages = deque(maxlen=40)          # (number, level, text)
         self._numbered = 0
         self._lock = threading.Lock()
+        self._added = deque(maxlen=200)           # the keys of the downloads taken on
         self.asked = clock()                      # when the window last asked anything
         self.moving = clock()                     # when there was last anything to do
         self.server = None
@@ -175,7 +180,22 @@ class Host:
         if op == 'snapshot':
             return self.snapshot(int(request.get('after') or 0))
         if op == 'add':
-            engine.add_analysis(wire.decode(request['analysis']), request.get('choice') or {})
+            if self.stopping:
+                raise _Stopping('the downloader is stopping')
+            # The window sends one again when the reply was lost on the way.
+            key = request.get('key')
+            with self._lock:
+                if key is not None:
+                    if key in self._added:
+                        return True
+                    self._added.append(key)
+            try:
+                engine.add_analysis(wire.decode(request['analysis']), request.get('choice') or {})
+            except Exception:
+                with self._lock:
+                    if key in self._added:
+                        self._added.remove(key)
+                raise
             return True
         if op == 'pause':
             engine.pause(list(request.get('ids') or []))
@@ -242,7 +262,7 @@ class _Conversation(socketserver.BaseRequestHandler):
             hello = reader.read()
             if not hello or not secrets.compare_digest(str(hello.get('secret', '')), host.secret):
                 return
-            wire.send(self.request, {'ok': True, 'boot': host.boot})
+            wire.send(self.request, {'ok': True, 'boot': host.boot, 'keys': True})
             while True:
                 request = reader.read()
                 if request is None:
@@ -251,6 +271,8 @@ class _Conversation(socketserver.BaseRequestHandler):
                 try:
                     reply['result'] = host.answer(request)
                     reply['ok'] = True
+                except _Stopping as exc:
+                    reply.update(ok=False, again=True, error=str(exc))
                 except Exception as exc:
                     log.exception('could not do %r for the window', request.get('op'))
                     reply['ok'] = False

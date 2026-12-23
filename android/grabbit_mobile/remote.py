@@ -9,7 +9,8 @@ anything that changes a download is sent across and done there.
 
 One thread does all the talking, in turn: whatever the window asked, and a
 snapshot every second in between. If the downloader goes - it ends itself once
-there is nothing to do and no window asking - it is started again.
+there is nothing to do and no window asking - it is started again. Nothing that
+goes wrong in one turn may end that thread: the list would never update again.
 """
 
 import logging
@@ -17,6 +18,7 @@ import queue
 import socket
 import threading
 import time
+import uuid
 
 from grabbit import analyze as analyze_mod
 from grabbit.tasks import State, Task, TaskStore
@@ -30,6 +32,25 @@ log = logging.getLogger(__name__)
 PATIENCE = 12.0
 # How often the window's copy is brought up to date while it is on screen.
 EVERY = 1.0
+# The waits between the first tries to reach a downloader: it is often up
+# already, or nearly. After these, a try every quarter of a second.
+QUICK = (0.02, 0.03, 0.05, 0.1, 0.1)
+# Extra looks after a tap: the downloader adds on a thread of its own, so the
+# snapshot taken straight after may not have the download yet.
+SETTLE = (0.15, 0.35)
+# After a snapshot that failed: twice as long each time, from and up to.
+BACKOFF = (0.25, 3.0)
+# How long without a snapshot before the window is told (failing).
+SILENT = 5.0
+FAILING = 'The downloader is not responding. Grabbit is trying again.'
+# How long one request may wait for its reply, looked at every SLICE.
+ANSWER = 60.0
+SLICE = 0.25
+# Requests that come to the same whether they are done once or twice, and so
+# may be sent again when the reply was lost.
+REPEATABLE = frozenset({'pause', 'resume', 'remove', 'settings', 'query', 'log'})
+UNCONFIRMED = ('The downloader stopped before confirming the download. '
+               'Check the list, and add it again if it is missing.')
 
 
 class RemoteError(Exception):
@@ -66,6 +87,7 @@ class RemoteEngine:
         self.version = ''
         self.stats = {}
         self.held = False               # Wi-Fi only, waiting for Wi-Fi
+        self.failing = ''               # why the list is not updating, if so
 
         self._requests = queue.Queue()
         self._stop = threading.Event()
@@ -79,14 +101,26 @@ class RemoteEngine:
         self._drawing = False           # and _draw is on its way for it
         self._handover = threading.Lock()
         self._launched = 0.0
-        self._edited = 0.0              # when a tap last changed the copy here
+        self._edits = 0                 # how many taps have changed the copy here
         self._unsent = None             # a request the line went down under
+        self._sent_to = None            # which downloader may have had it
+        self._tries = 0                 # how often its reply has been lost
+        self._sent = False              # the latest request left in full
+        self._keys = False              # this downloader knows a request done twice
+        self._wake = threading.Event()  # cuts short a wait for the downloader
+        self._quick = True              # try to reach it in quick succession
+        self._wait = 0.0                # until the next snapshot is due
+        self._settle = []               # the extra looks still owed to a tap
+        self._failures = 0              # snapshots failed in a row
+        self._drops = 0                 # lines lost in a row, nothing answered
+        self._heard = None              # when the last snapshot arrived
 
     # ---------------------------------------------------------- starting
     def start(self) -> bool:
         """Start the downloader, if need be, and begin talking to it. From
         the main thread: Android starts a service only for an app on screen."""
         self.launch()
+        self._heard = time.monotonic()
         self._thread = threading.Thread(target=self._talk, name='grabbit-remote', daemon=True)
         self._thread.start()
         return True
@@ -100,6 +134,8 @@ class RemoteEngine:
             return True
         except Exception as exc:
             # Off screen, Android starts nothing; the next time on screen will.
+            # Ask again shortly, not after the whole of PATIENCE.
+            self._launched -= max(0.0, PATIENCE - 2.0)
             log.warning('could not start the downloader: %s', exc)
             return False
 
@@ -117,14 +153,24 @@ class RemoteEngine:
         """The window came on screen, or left it. Off screen it stops asking,
         which lets the downloader end itself once there is nothing to do; back
         on screen it asks at once, starting it again if it has gone."""
+        back = active and not self._active
+        if back:
+            # Time off screen is not time without an answer.
+            self._heard = time.monotonic()
+            self._launched = 0.0                # if it has gone, start it at once
+            self._quick = True
         self._active = active
         if active:
             self._requests.put(None)            # wake the talker for a snapshot
+            self._wake.set()
+        else:
+            self._set_failing('')
 
     def shutdown(self):
         """The window is closing. The downloads carry on regardless."""
         self._stop.set()
         self._requests.put(None)
+        self._wake.set()
 
     # --------------------------------------------------- what is asked for
     def analyze_link(self, url: str, on_done) -> None:
@@ -141,22 +187,24 @@ class RemoteEngine:
         threading.Thread(target=work, name='grabbit-analyze', daemon=True).start()
 
     def add_analysis(self, result, choice: dict | None = None) -> None:
-        self._ask({'op': 'add', 'analysis': wire.encode(result), 'choice': dict(choice or {})})
+        # The key lets the downloader tell a repeat from a second download.
+        self._ask({'op': 'add', 'key': uuid.uuid4().hex, 'analysis': wire.encode(result),
+                   'choice': dict(choice or {})})
 
     def pause(self, task_ids):
-        self._mark(task_ids, State.PAUSED)
-        self._ask({'op': 'pause', 'ids': list(task_ids)})
+        self._mark(task_ids, State.PAUSED, 'pause')
 
     def resume(self, task_ids):
-        self._mark(task_ids, State.QUEUED)
-        self._ask({'op': 'resume', 'ids': list(task_ids)})
+        self._mark(task_ids, State.QUEUED, 'resume')
 
     def remove(self, task_ids, delete_files: bool = False):
-        self._edited = time.monotonic()
+        task_ids = list(task_ids)
         for task_id in task_ids:
             self.store.remove(task_id)
-        self._ask({'op': 'remove', 'ids': list(task_ids), 'delete_files': bool(delete_files)})
-        self.on_change()
+        # Asked before counted: a snapshot that counts this tap has it sent.
+        self._ask({'op': 'remove', 'ids': task_ids, 'delete_files': bool(delete_files)})
+        self._edits += 1
+        self._guard(self.on_change)
 
     def settings_changed(self):
         """The window saved new settings: the downloader reads them again."""
@@ -182,47 +230,102 @@ class RemoteEngine:
         self._ask({'op': 'query', 'method': method, 'args': args},
                   lambda result: callback(result if result is not None else default))
 
-    def _mark(self, task_ids, state):
+    def _mark(self, task_ids, state, op):
         """Show a tap's effect at once; the next snapshot has the last word."""
-        self._edited = time.monotonic()
+        task_ids = list(task_ids)
         for task_id in task_ids:
             task = self.store.get(task_id)
             if task is not None:
                 task.state = state
                 if state == State.PAUSED:
                     task.down_speed = task.up_speed = 0
-        self.on_change()
+        self._ask({'op': op, 'ids': task_ids})
+        self._edits += 1
+        self._guard(self.on_change)
 
     def _ask(self, request: dict, callback=None):
         self._requests.put((request, callback))
+        self._wake.set()
+
+    # ---------------------------------------------------------- telling
+    @staticmethod
+    def _guard(fn, *args):
+        """Call into the window: an error there is logged, and goes no further."""
+        try:
+            fn(*args)
+        except Exception:
+            log.exception('the window could not take what the downloader said')
+
+    def _later(self, fn, *args) -> bool:
+        """_guard, on the thread that draws."""
+        try:
+            self._schedule(lambda: self._guard(fn, *args))
+            return True
+        except Exception:
+            log.exception('could not reach the thread that draws')
+            return False
+
+    def _set_failing(self, text: str):
+        if text != self.failing:
+            self.failing = text
+            self._later(self.on_change)
+
+    def _check_failing(self):
+        if not self._active:
+            self._set_failing('')
+        elif self._heard is not None and time.monotonic() - self._heard > SILENT:
+            self._set_failing(FAILING)
 
     # ------------------------------------------------------------ talking
     def _talk(self):
         sock = None
+        tries = 0
         while not self._stop.is_set():
-            if sock is None:
-                sock = self._connect()
+            try:
+                self._check_failing()
                 if sock is None:
-                    self._lost()
-                    if self._active and time.monotonic() - self._launched > PATIENCE:
-                        self.launch()
-                    self._stop.wait(0.25 if self._active else 2.0)
-                    continue
-            try:
+                    if self._quick:
+                        self._quick, tries = False, 0
+                    sock = self._connect()
+                    if sock is None:
+                        self._lost()
+                        if self._active and time.monotonic() - self._launched > PATIENCE:
+                            self.launch()
+                            tries = 0
+                        wait = QUICK[tries] if tries < len(QUICK) else 0.25
+                        tries += 1
+                        self._pause(wait if self._active else 2.0)
+                        continue
+                    tries = 0
+                    self._wait, self._failures = 0.0, 0     # the list, at once
                 self._exchange(sock)
-            except (OSError, ValueError) as exc:
-                log.info('lost the downloader: %s', exc)
-                try:
-                    sock.close()
-                except OSError:
-                    pass
-                sock = None
+            except Exception as exc:
+                if isinstance(exc, (OSError, ValueError)):
+                    log.info('lost the downloader: %s', exc)
+                else:
+                    log.exception('could not talk to the downloader')
+                if sock is not None:
+                    self._close(sock)
+                    sock = None
                 self._lost()
+                # At once the first time; a line that keeps failing is not
+                # worth a busy loop.
+                self._drops += 1
+                self._pause(min(0.05 * 2 ** min(self._drops - 1, 8), 2.0))
         if sock is not None:
-            try:
-                sock.close()
-            except OSError:
-                pass
+            self._close(sock)
+
+    def _pause(self, seconds: float):
+        if not self._stop.is_set():
+            self._wake.wait(seconds)
+        self._wake.clear()
+
+    @staticmethod
+    def _close(sock):
+        try:
+            sock.close()
+        except OSError:
+            pass
 
     def _connect(self):
         found = wire.published()
@@ -239,13 +342,13 @@ class RemoteEngine:
             hello = reader.read()
             if not hello or not hello.get('ok'):
                 raise ValueError('not the downloader')
-            sock.settimeout(60)
-        except (OSError, ValueError):
+        except Exception:
             if sock is not None:
                 sock.close()
             return None
         if hello.get('boot') != self._boot:
             self._boot, self._after = hello.get('boot'), 0      # a new downloader
+        self._keys = bool(hello.get('keys'))        # an older one does not say
         self._reader = reader
         self.connected = True
         return sock
@@ -255,60 +358,140 @@ class RemoteEngine:
         if self._unsent is not None:
             item, self._unsent = self._unsent, None
         else:
+            wait = self._wait if self._active else 30.0
             try:
-                item = self._requests.get(timeout=EVERY if self._active else 30.0)
+                item = self._requests.get(timeout=wait) if wait > 0 else self._requests.get_nowait()
             except queue.Empty:
                 item = None
         while item is not None:
-            request, callback = item
-            try:
-                result = self._call(sock, request)
-            except RemoteError as exc:
-                log.warning('the downloader could not %s: %s', request.get('op'), exc)
-                self._schedule(lambda text=str(exc): self.on_message('error', text))
-                result = None
-            except (OSError, ValueError):
-                # The line went down with this on it - a download asked for,
-                # as like as not. It goes first once there is a line again.
-                self._unsent = item
-                raise
-            if callback is not None:
-                callback(result)
+            self._perform(sock, item)
             try:
                 item = self._requests.get_nowait()
             except queue.Empty:
                 item = None
-        if self._active and not self._stop.is_set():
-            asked = time.monotonic()
-            self._take(self._call(sock, {'op': 'snapshot', 'after': self._after}), asked)
+        # Read before looking at the queue: a tap counted here was asked for
+        # before this, so it has either been sent or is still waiting there.
+        edits = self._edits
+        if self._active and not self._stop.is_set() and self._requests.empty():
+            self._look(sock, edits)
+
+    def _perform(self, sock, item):
+        """Send one request. Whatever happens to the line, it is neither lost
+        before it was sent nor done twice after."""
+        request, callback = item
+        op = request.get('op')
+        if self._sent_to is not None and op not in REPEATABLE and not (
+                self._keys and self._sent_to == self._boot):
+            # This downloader cannot tell whether it has been done already.
+            self._sent_to, self._tries = None, 0
+            log.warning('not sending %s again: it may have been done', op)
+            self._later(self.on_message, 'warning', UNCONFIRMED)
+            return
+        self._sent = probing = False
+        try:
+            if op not in REPEATABLE:
+                # A line left over from a downloader that has gone takes a
+                # request without complaint. Find that out with one that
+                # changes nothing.
+                probing = True
+                self._call(sock, {'op': 'ping'})
+                probing = self._sent = False
+            result = self._call(sock, request)
+        except RemoteError as exc:
+            log.warning('the downloader could not %s: %s', op, exc)
+            self._later(self.on_message, 'error', str(exc))
+            result = None
+        except Exception:
+            # The line went down with this on it - a download asked for, as
+            # like as not. It goes first once there is a line again.
+            if self._sent and not probing:
+                self._sent_to = self._boot
+                self._tries += 1
+            if self._tries < 3:
+                self._unsent = item
+            else:
+                self._sent_to, self._tries = None, 0
+                log.warning('giving up on %s', op)
+                self._later(self.on_message, 'error',
+                            'The downloader did not answer. Try that again.')
+                if callback is not None:
+                    self._guard(callback, None)
+            raise
+        self._sent_to, self._tries = None, 0
+        self._settle = list(SETTLE)
+        if callback is not None:
+            self._guard(callback, result)
+
+    def _look(self, sock, edits: int):
+        """Bring the copy up to date, and say when to look next."""
+        try:
+            self._take(self._call(sock, {'op': 'snapshot', 'after': self._after}), edits)
+        except (OSError, ValueError):
+            raise
+        except Exception as exc:
+            # It answered, badly: the line is good, so ask again.
+            self._failures += 1
+            if self._failures == 1:
+                log.warning('could not get the list: %r', exc,
+                            exc_info=not isinstance(exc, RemoteError))
+            self._wait = min(BACKOFF[0] * 2 ** min(self._failures - 1, 8), BACKOFF[1])
+            return
+        self._failures = self._drops = 0
+        self._heard = time.monotonic()
+        self._set_failing('')
+        self._wait = self._settle.pop(0) if self._settle else EVERY
 
     def _call(self, sock, request: dict):
         self._numbered += 1
         request = dict(request, id=self._numbered)
+        sock.settimeout(ANSWER)
         wire.send(sock, request)
+        self._sent = True
+        # Waited for in slices, to notice a long silence, or the window closing.
+        sock.settimeout(SLICE)
+        deadline = time.monotonic() + ANSWER
         while True:
-            reply = self._reader.read()
+            try:
+                reply = self._reader.read()
+            except socket.timeout:
+                self._check_failing()
+                if self._stop.is_set() or time.monotonic() > deadline:
+                    raise OSError('the downloader did not answer')
+                continue
             if reply is None:
                 raise OSError('the downloader closed the connection')
+            if not isinstance(reply, dict):
+                raise ValueError('not a reply')
             if reply.get('id') == self._numbered:
                 break
         if not reply.get('ok'):
+            if reply.get('again'):
+                self._sent = False              # turned away: nothing was done
+                raise OSError('the downloader is stopping')
             raise RemoteError(reply.get('error') or 'it failed')
         return reply.get('result')
 
-    def _take(self, snapshot: dict, asked: float = 0.0):
+    def _take(self, snapshot: dict, asked: float = 0):
         """Hand a snapshot to the thread that draws - only the newest, however
         many arrive while it is busy, with every message none of them showed."""
+        # Checked here, not while drawing: a reply that is not a list of
+        # downloads must neither empty the copy nor raise on the thread that draws.
+        tasks = snapshot.get('tasks') if isinstance(snapshot, dict) else None
+        if not isinstance(tasks, list) or not all(
+                isinstance(state, dict) and isinstance(state.get('id'), str)
+                and isinstance(state.get('media') or {}, dict) for state in tasks):
+            raise TypeError('not a list of downloads')
         snapshot['asked'] = asked
-        messages = [entry for entry in snapshot.get('messages') or [] if entry[0] > self._after]
+        messages = [entry for entry in snapshot.get('messages') or []
+                    if len(entry) == 3 and entry[0] > self._after]
         if messages:
             self._after = max(entry[0] for entry in messages)
         with self._handover:
             pending, self._latest = self._latest, snapshot
             snapshot['messages'] = (pending['messages'] if pending else []) + messages
             schedule, self._drawing = not self._drawing, True
-        if schedule:
-            self._schedule(self._draw)
+        if schedule and not self._later(self._draw):
+            self._drawing = False               # or nothing is ever drawn again
 
     def _draw(self):
         with self._handover:
@@ -318,7 +501,7 @@ class RemoteEngine:
             return
         # One asked for before the last tap cannot know of it, and would undo
         # on screen - for a second - what the tap did.
-        if snapshot.get('asked', 0.0) >= self._edited:
+        if snapshot.get('asked', 0) >= self._edits:
             seen = set()
             for state in snapshot.get('tasks') or []:
                 task = self.store.get(state.get('id', ''))
@@ -334,11 +517,11 @@ class RemoteEngine:
         self.running = bool(snapshot.get('running'))
         self.held = bool(snapshot.get('held'))
         for _, level, text in snapshot['messages']:
-            self.on_message(level, text)
-        self.on_change()
+            self._guard(self.on_message, level, text)
+        self._guard(self.on_change)
 
     def _lost(self):
         if self.connected or self.running:
             self.connected = self.running = False
             self.stats = {}
-            self._schedule(self.on_change)
+            self._later(self.on_change)
