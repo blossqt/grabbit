@@ -12,6 +12,8 @@ splitting, control files, resume, pause, speed limits, progress.
 install() switches it on. The real address is what is saved, shown and logged.
 It also has yt-dlp's own downloader ask for a file in pieces.
 
+A link that works only once cannot be fetched so, nor can a torrent.
+
 Certificates are checked, only 127.0.0.1 is listened on, and only addresses
 put there from this process can be fetched.
 """
@@ -50,10 +52,14 @@ STALLED = 15.0                  # seconds without a byte: given up, and a new on
 ANSWER = 30.0                   # seconds a server gets to begin its answer
 CONNECT = 10.0                  # seconds for one of a server's addresses
 GIVE_UP = 40.0                  # seconds of failing before aria2 is left to wait instead
+REFUSED = 10.0                  # seconds of 403 from a server that gave before: it may count connections
+ODD = 12                        # answers in a row that are of another file, before it is said
+DEAD = 600.0                    # seconds an address that did not answer is tried last
 PAUSES = (0.2, 0.5, 1, 2, 3, 5)
 BUFFER = 128 << 10
 KEPT = 5000                     # addresses remembered
 CHUNK = 10 << 20                # what yt-dlp's own downloader asks for at once
+YOUTUBE = 10 << 20              # the most at once from there: more is slowed down
 
 REDIRECTS = (301, 302, 303, 307, 308)
 _HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
@@ -62,6 +68,7 @@ _HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
 _PASSED = ('Content-Type', 'Content-Disposition', 'Content-Encoding', 'ETag', 'Last-Modified',
            'Retry-After', 'Accept-Ranges', 'Digest')
 _SAFE = "!#$%&'()*+,/:;=?@[]~-._"
+_NAMELESS = re.compile(r'(https?://)(?:[^/\s@]*@)?([^\s?]*)(?:\?\S*)?')
 _CHANGED = 'The file on the server changed while it was being downloaded'
 _POLLRDHUP = getattr(select, 'POLLRDHUP', 0x2000)
 
@@ -96,11 +103,25 @@ class _Entry:
         self.host = parts.hostname
         self.final = None                       # where it leads, once known
         self.identity = None                    # (size, ETag, Last-Modified) of the file
-        self.mismatches = 0
+        self.mismatches = 0                     # in a row
+        self.patience = WATCH                   # what a new connection of aria2's is judged over
         self.reached = False
         self.trouble = None                     # (errorCode, message) of a failure of our own
-        self.cookies: dict[tuple, str] = {}     # (host, name) -> value, set on the way
+        self.cookies: dict[tuple, tuple] = {}   # (host, name) -> (value, whether below it too, https only)
         self.parked = None                      # (range asked, answer, since), after a redirect of ours
+
+    def set_cookie(self, host: str, line: str) -> None:
+        pair, *more = line.split(';')
+        name, _, value = pair.partition('=')
+        said = {key.strip().lower(): what.strip() for key, _, what in (one.partition('=') for one in more)}
+        domain = said.get('domain', '').lstrip('.').lower()
+        wide = '.' in domain and (host == domain or host.endswith('.' + domain))
+        if value and (wide or not domain):
+            self.cookies[domain if wide else host, name.strip()] = (value.strip(), wide, 'secure' in said)
+
+    def cookies_for(self, host: str, secure: bool) -> list:
+        return [f'{name}={value}' for (where, name), (value, wide, https) in list(self.cookies.items())
+                if (host == where or wide and host.endswith('.' + where)) and (secure or not https)]
 
     def same_file(self, total: int, headers) -> bool:
         etag, modified = _strong(headers.get('ETag')), headers.get('Last-Modified') or ''
@@ -118,7 +139,8 @@ class _Entry:
 class _Host:
     """How much a connection to one server is asked for."""
 
-    def __init__(self) -> None:
+    def __init__(self, netloc: str = '') -> None:
+        self.most = YOUTUBE if netloc.split(':')[0].endswith('.googlevideo.com') else GROW_MOST
         self.limit = CARRY
         self.lowered = 0.0
         self.grown = CARRY
@@ -127,7 +149,7 @@ class _Host:
     def size(self) -> int:
         if self.limit < CARRY and time.monotonic() - self.lowered > FORGET:
             self.limit = self.grown = CARRY
-        return self.limit if self.limit < CARRY else self.grown
+        return min(self.most, self.limit if self.limit < CARRY else self.grown)
 
     def cut(self, carried: int) -> None:
         self.limit = max(PIECE_LEAST, min(self.limit, carried * 3 // 4))
@@ -160,6 +182,7 @@ class _Exchange:
 
     def __init__(self, client) -> None:
         self.client = client
+        self.entry = None
         self.lock = threading.Lock()
         self.gone = threading.Event()
         self.upstream = None            # the socket to the real server
@@ -202,6 +225,7 @@ class _Exchange:
                 _kill(self.upstream)
             else:
                 self.watch = WATCH
+                self.entry.patience = WATCH
                 self.good = max(self.good, rate)
                 self.host.best = max(self.host.best, rate)
                 self.since, self.sent, self.counted = now, 0.0, 0
@@ -262,6 +286,7 @@ class Relay:
         self._hosts: dict[str, _Host] = {}
         self._exchanges: set[_Exchange] = set()
         self._number = 0
+        self._dead: dict[tuple, float] = {}     # addresses that did not answer, and when
         self._context = None
         relay = self
 
@@ -372,7 +397,7 @@ class Relay:
         with self._lock:
             self._exchanges.add(exchange)
         try:
-            client.settimeout(900)
+            client.settimeout(5)                            # till it has shown that it knows the way
             client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 << 10)
             reader = client.makefile('rb')
             view = memoryview(bytearray(BUFFER))
@@ -390,6 +415,7 @@ class Relay:
                 if entry is None:
                     client.sendall(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
                     break
+                client.settimeout(900)
                 entry.trouble = None
                 name = pieces[3].split('?', 1)[0]
                 if not self._answer(exchange, entry, pieces[2], method, name, headers, view):
@@ -421,6 +447,8 @@ class Relay:
         else:
             found_start = int(found.group(1)) if found else 0
             found_end = int(found.group(2)) + 1 if found and found.group(2) else None
+        if exchange.entry is not entry:
+            exchange.entry, exchange.watch = entry, entry.patience
         host = self._host(entry.final or entry.url)
         upto = found_start + host.size()
         ranged = f'bytes={found_start}-{min(upto, found_end or upto) - 1}'
@@ -437,6 +465,10 @@ class Relay:
             answer = self._first(exchange, entry, method, asked, ranged)
             if answer is None:
                 return False
+            if entry.identity and wanted and not isinstance(answer, tuple):
+                answer = self._insist(exchange, entry, method, asked, ranged, answer)
+                if answer is None:
+                    return False
             if isinstance(answer, tuple):
                 # Not 502: aria2 would ask again for ever, and nobody would hear why.
                 return self._fail(exchange, entry, 400, 'Bad Request', *answer)
@@ -496,6 +528,21 @@ class Relay:
                 return None
             failed += 1
 
+    def _insist(self, exchange, entry, method: str, asked, ranged, answer):
+        """The answer, asked for again where it is not from the server known to send this file in
+        parts: a login page on the way, or a refusal while it still counts a connection just ended."""
+        since, failed = time.monotonic(), 0
+        while answer.status == 200 or answer.status == 403 and time.monotonic() - since < REFUSED:
+            answer.close()
+            entry.final = None
+            if time.monotonic() - since > GIVE_UP or not self._pause(exchange, PAUSES[min(failed, 5)]):
+                return None
+            failed += 1
+            answer = self._first(exchange, entry, method, asked, ranged)
+            if answer is None or isinstance(answer, tuple):
+                break
+        return answer
+
     def _pause(self, exchange, seconds: float) -> bool:
         return not exchange.gone.wait(seconds) and not self.stopping.is_set()
 
@@ -540,7 +587,8 @@ class Relay:
         if not entry.same_file(total, answer.headers):
             entry.mismatches += 1
             answer.close()
-            if entry.mismatches < 4:
+            entry.final = None
+            if entry.mismatches < ODD:
                 return False                        # another of its servers may have the right one
             return self._fail(exchange, entry, 412, 'Precondition Failed', '1', _CHANGED)
         end = min(total, stop or total)
@@ -564,7 +612,9 @@ class Relay:
                         exchange.way += 1           # crawled or broke: another of its addresses
                 if at > before:                     # on to the next at once
                     since, failed = time.monotonic(), 0
+                    entry.mismatches = 0
                 elif time.monotonic() - since > GIVE_UP or not self._pause(exchange, PAUSES[min(failed, 5)]):
+                    entry.patience = exchange.watch
                     return False
                 else:
                     failed += 1
@@ -584,16 +634,25 @@ class Relay:
                         if wait.isdigit() and not self._pause(exchange, min(int(wait), 20)):
                             return False
                         continue
+                    if status == 403 and at > start and time.monotonic() - since < REFUSED:
+                        continue                    # it may still count the connection just ended
                     if status == 200:
+                        entry.final = None
                         continue                    # not the part asked for: another try
                     return False                    # aria2 asks again, and hears it from the server
                 said = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', answer.headers.get('Content-Range') or '')
                 if not said or int(said.group(1)) != at:
                     answer.close()
                     answer = None
+                    entry.final = None
                 elif not entry.same_file(int(said.group(3)), answer.headers):
                     entry.mismatches += 1
-                    return False                    # never two files in one
+                    if entry.mismatches >= ODD:
+                        return False                # never two files in one
+                    answer.close()                  # another of its servers may have the right one
+                    answer = None
+                    entry.final = None
+                    exchange.way += 1
         finally:
             if answer is not None:
                 answer.close()
@@ -605,7 +664,8 @@ class Relay:
         end = min(end, int(said.group(1)) + 1)
         response, host = answer.response, self._host(answer.url)
         began, first = time.monotonic(), at
-        answer.sock.settimeout(STALLED)
+        # As long as it is judged over: slow TLS hands nothing on till a whole record is there
+        answer.sock.settimeout(max(STALLED, exchange.watch))
         exchange.judge(host)
         try:
             while at < end and not exchange.crawled:
@@ -638,7 +698,7 @@ class Relay:
     def _host(self, url: str) -> _Host:
         key = urllib.parse.urlsplit(url).netloc
         with self._lock:
-            return self._hosts.setdefault(key, _Host())
+            return self._hosts.setdefault(key, _Host(key))
 
     @staticmethod
     def _proxy(scheme: str, host: str) -> str:
@@ -656,16 +716,20 @@ class Relay:
         others = [info for info in found if info[0] != found[0][0]]
         ways = [info for pair in itertools.zip_longest(preferred, others) for info in pair if info]
         first = exchange.way % len(ways)
+        now = time.monotonic()
+        ways = sorted(ways[first:] + ways[:first], key=lambda way: now - self._dead.get(way[4], -DEAD) < DEAD)
         trouble = None
-        for family, how, protocol, _, where in ways[first:] + ways[:first]:
+        for family, how, protocol, _, where in ways:
             sock = None
             try:
                 sock = socket.socket(family, how, protocol)
                 sock.settimeout(CONNECT)
                 sock.connect(where)
+                self._dead.pop(where, None)
                 return sock
             except OSError as error:
                 trouble = error
+                self._dead[where] = time.monotonic()
                 if sock:
                     sock.close()
             if exchange.gone.is_set():
@@ -733,8 +797,7 @@ class Relay:
                        and (home or key.lower() not in ('authorization', 'cookie'))]
             if home and entry.auth and not any(key.lower() == 'authorization' for key, _ in headers):
                 headers.append(('Authorization', entry.auth))
-            set_on_the_way = [f'{name}={value}' for (where, name), value in entry.cookies.items()
-                              if where == parts.hostname]
+            set_on_the_way = entry.cookies_for(parts.hostname, parts.scheme.lower() == 'https')
             if set_on_the_way:
                 given = [value for key, value in headers if key.lower() == 'cookie']
                 headers = [(key, value) for key, value in headers if key.lower() != 'cookie']
@@ -745,9 +808,7 @@ class Relay:
             answer = self._send(exchange, method, url, headers)
             entry.reached = True
             for cookie in answer.headers.get_all('Set-Cookie') or []:
-                name, _, value = cookie.split(';', 1)[0].partition('=')
-                if value:
-                    entry.cookies[parts.hostname, name.strip()] = value.strip()
+                entry.set_cookie(parts.hostname, cookie)
             where = answer.headers.get('Location')
             if answer.status in REDIRECTS and where:
                 answer.close()
@@ -762,7 +823,8 @@ class Relay:
                 answer.close()                      # that address has run out: the first one again
                 entry.final, url = None, entry.url
                 continue
-            if answer.status in (200, 206):
+            # Not a whole page where a part was asked for: it may be a login page on the way
+            if answer.status == 206 or answer.status == 200 and not ranged:
                 entry.final = url
             return answer
         raise ValueError('too many redirects')
@@ -832,7 +894,7 @@ class _AriaLog(logging.Filter):
         if record.msg != 'aria2: %s':
             return True
         line = self.relay.scrub(str(record.args[0] if isinstance(record.args, tuple) else record.args))
-        record.args = (line,)
+        record.args = (_NAMELESS.sub(r'\1\2', line),)          # the phone's own log: no logins, no keys
         if self.path:
             try:
                 with open(self.path, 'a', encoding='utf-8', errors='replace') as out:
@@ -900,11 +962,9 @@ def _in_pieces(module) -> None:
             return real_download(self, filename, info_dict)
         info_dict['downloader_options'] = {'http_chunk_size': CHUNK,
                                            **(info_dict.get('downloader_options') or {})}
-        ydl, self.ydl = self.ydl, _Sized(self.ydl)
-        try:
-            return real_download(self, filename, info_dict)
-        finally:
-            self.ydl = ydl
+        if not isinstance(self.ydl, _Sized):    # for good: fragments share this, on several threads
+            self.ydl = _Sized(self.ydl)
+        return real_download(self, filename, info_dict)
 
     module.HttpFD.real_download = pieces
 

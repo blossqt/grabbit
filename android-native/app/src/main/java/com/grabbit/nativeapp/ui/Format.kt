@@ -74,17 +74,20 @@ fun detailLine(download: Download): String {
     return bits.filter { it.isNotEmpty() }.joinToString(gap)
 }
 
+private val DayAndMonth = DateTimeFormatter.ofPattern("d MMMM", Locale.UK)
+private val WithYear = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.UK)
+
+/** The date on the phone when something was added. */
+fun dayOf(addedAt: Double, zone: ZoneId): LocalDate =
+    Instant.ofEpochSecond(addedAt.toLong()).atZone(zone).toLocalDate()
+
 /** "Today", "Yesterday", a day's name within the week, then "3 December" or "3 December 2025". */
-fun dayLabel(addedAt: Double, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String {
-    val day = Instant.ofEpochSecond(addedAt.toLong()).atZone(zone).toLocalDate()
-    val today: LocalDate = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
-    return when {
-        !day.isBefore(today) -> "Today"
-        day == today.minusDays(1) -> "Yesterday"
-        day.isAfter(today.minusDays(7)) -> day.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.UK)
-        day.year == today.year -> day.format(DateTimeFormatter.ofPattern("d MMMM", Locale.UK))
-        else -> day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.UK))
-    }
+fun dayLabel(day: LocalDate, today: LocalDate): String = when {
+    !day.isBefore(today) -> "Today"
+    day == today.minusDays(1) -> "Yesterday"
+    day.isAfter(today.minusDays(7)) -> day.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.UK)
+    day.year == today.year -> day.format(DayAndMonth)
+    else -> day.format(WithYear)
 }
 
 /** What is left to say beside a moving bar: "62% · 8.40 MiB/s · 40s left". */

@@ -8,6 +8,9 @@ import android.net.Uri
 import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -22,8 +25,8 @@ internal object Handover {
     private const val TAG = "GrabbitFiles"
 
     /** The first file of several: Android has no way to open a torrent's folder. */
-    fun open(context: Context, paths: List<String>): String {
-        val file = shared(paths).firstOrNull() ?: return GONE
+    suspend fun open(context: Context, paths: List<String>): String {
+        val file = withContext(Dispatchers.IO) { shared(paths).firstOrNull() } ?: return GONE
         return give(context) {
             Intent(Intent.ACTION_VIEW)
                 .setDataAndType(address(context, file), typeOf(file.name, "*/*"))
@@ -31,8 +34,8 @@ internal object Handover {
         }
     }
 
-    fun share(context: Context, paths: List<String>): String {
-        val files = shared(paths)
+    suspend fun share(context: Context, paths: List<String>): String {
+        val files = withContext(Dispatchers.IO) { shared(paths).toList() }
         if (files.isEmpty()) return GONE
         return give(context) {
             val addresses = ArrayList<Uri>(files.map { address(context, it) })
@@ -54,16 +57,21 @@ internal object Handover {
     }
 
     // Only shared storage, where downloads are - never the app's private files.
-    private fun shared(paths: List<String>): List<File> = paths.map { File(it) }.filter {
+    private fun shared(paths: List<String>): Sequence<File> = paths.asSequence().map { File(it) }.filter {
         it.isFile && it.canonicalPath.startsWith("/storage/")
     }
 
     private fun address(context: Context, file: File): Uri =
         FileProvider.getUriForFile(context, context.packageName + ".files", file)
 
-    private fun give(context: Context, make: () -> Intent): String = try {
-        context.startActivity(make().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    /** make looks at the files, so it runs off the main thread; only the start is on it. */
+    private suspend fun give(context: Context, make: () -> Intent): String = try {
+        val intent = withContext(Dispatchers.IO) { make().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        withContext(Dispatchers.Main) { context.startActivity(intent) }
         ""
+    } catch (e: CancellationException) {
+        // A RuntimeException too, but not a failure.
+        throw e
     } catch (e: ActivityNotFoundException) {
         NO_APP
     } catch (e: RuntimeException) {

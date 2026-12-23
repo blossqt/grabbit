@@ -6,6 +6,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.grabbit.nativeapp.BuildConfig
 import kotlinx.coroutines.CancellationException
@@ -65,7 +68,13 @@ internal fun TrialUpdates() {
     var run by remember { mutableStateOf<Long?>(null) }
     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("New Grabbit ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
-        if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodyMedium)
+        if (message.isNotEmpty()) {
+            Text(
+                message,
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         val available = run
         if (available != null) {
             SoftButton("View build on GitHub", {
@@ -78,6 +87,7 @@ internal fun TrialUpdates() {
         } else {
             SoftButton(if (busy) "Checking…" else "Check for updates", {
                 busy = true
+                message = "" // so that the same answer is said again
                 scope.launch {
                     try {
                         run = latestTrial()

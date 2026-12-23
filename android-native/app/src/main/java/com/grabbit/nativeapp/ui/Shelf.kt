@@ -16,6 +16,8 @@ import com.grabbit.nativeapp.engine.Engine
 import com.grabbit.nativeapp.engine.Home
 import com.grabbit.nativeapp.engine.Kind
 import com.grabbit.nativeapp.engine.State as Doing
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * The parts of a download that rarely change. A picture or row is composed from this, so a tick of
@@ -89,11 +91,25 @@ class Shelf(
         unfinished.filter { byId[it]?.state?.idle == false }
     }
 
+    /**
+     * Today, and each finished one with when it was added. Cheap to make at every tick; days is
+     * worked out again only when this differs.
+     */
+    private val whole by derivedStateOf(structuralEqualityPolicy()) {
+        LocalDate.now() to home().downloads.filter { it.finished }.map { it.id to it.addedAt }
+    }
+
     val days: List<Day> by derivedStateOf(structuralEqualityPolicy()) {
-        val today = System.currentTimeMillis()
-        home().downloads.filter { it.finished }.sortedByDescending { it.addedAt }
-            .groupBy { dayLabel(it.addedAt, today) }
-            .map { (label, list) -> Day(label, list.map { it.id }) }
+        val (today, list) = whole
+        val zone = ZoneId.systemDefault()
+        // One label for each date, however many were added on it.
+        val labels = HashMap<LocalDate, String>()
+        list.sortedByDescending { it.second }
+            .groupBy { (_, addedAt) ->
+                val day = dayOf(addedAt, zone)
+                labels.getOrPut(day) { dayLabel(day, today) }
+            }
+            .map { (label, ones) -> Day(label, ones.map { it.first }) }
     }
 
     /** The search page's answer; everything while nothing is typed or chosen. */

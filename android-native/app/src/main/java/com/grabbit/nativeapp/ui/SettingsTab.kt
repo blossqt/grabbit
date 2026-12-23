@@ -28,13 +28,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,7 +132,10 @@ private const val LOOK = "look"
 
 private val Looks = listOf(Option("system", "Follow the phone"), Option("light", "Light"), Option("dark", "Dark"))
 
-/** look is "system", "light" or "dark". */
+/**
+ * look is "system", "light" or "dark". current: the pager has settled here, and only then is the
+ * downloader asked. choosing holds the key of the setting whose choices are up, or "".
+ */
 @Composable
 fun SettingsTab(
     engine: Engine,
@@ -141,6 +144,8 @@ fun SettingsTab(
     onLook: (String) -> Unit,
     needsFileAccess: Boolean,
     onFileAccess: () -> Unit,
+    current: Boolean,
+    choosing: MutableState<String>,
     modifier: Modifier = Modifier,
 ) {
     val model = viewModel { SettingsModel() }
@@ -148,10 +153,9 @@ fun SettingsTab(
     val home = engine.home.collectAsStateWithLifecycle()
     // Derived, so that a tick of progress composes nothing here.
     val newest by remember(home) { derivedStateOf { home.value.downloads.firstOrNull()?.id } }
-    LaunchedEffect(engine, attempt, newest) { model.load(engine) }
+    LaunchedEffect(engine, attempt, newest, current) { if (current) model.load(engine) }
 
-    // The key of the setting whose choices are up, or "".
-    var open by rememberSaveable { mutableStateOf("") }
+    var open by choosing
     val lookPreference = remember(look) { Preference(LOOK, "Look", "Light or dark", "", Looks, look) }
     val preferences = model.shown
 
@@ -222,12 +226,12 @@ fun SettingsTab(
         Group("About") { TrialUpdates() }
     }
 
-    val choosing = if (open == LOOK) lookPreference else preferences?.firstOrNull { it.key == open }
-    if (choosing != null) {
+    val asked = if (open == LOOK) lookPreference else preferences?.firstOrNull { it.key == open }
+    if (asked != null) {
         Choices(
-            choosing,
+            asked,
             onChoose = { value ->
-                if (choosing.key == LOOK) onLook(value) else model.change(engine, choosing.key, value)
+                if (asked.key == LOOK) onLook(value) else model.change(engine, asked.key, value)
             },
             onClose = { open = "" },
         )

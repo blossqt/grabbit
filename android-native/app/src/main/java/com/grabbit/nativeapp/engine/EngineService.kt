@@ -18,6 +18,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import com.grabbit.nativeapp.ui.noteRealDownload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -110,6 +111,7 @@ class EngineService : Service() {
                     stopSelfResult(startId)
                     return START_NOT_STICKY
                 }
+                if (!intent.getBooleanExtra(EXTRA_BOOT, false)) noteRealDownload(this)
             }
             // A null intent is Android restarting us: start Python too, and it
             // ends itself if it finds nothing to do.

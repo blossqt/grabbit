@@ -88,10 +88,13 @@ fun DownloadingTab(
     val headerShown = remember(state) { derivedStateOf { state.firstVisibleItemIndex == 0 } }
     val top = padding.calculateTopPadding()
 
+    // Out here, so that scrolling the header away does not stop it.
+    SampleSpeeds(shelf)
     LazyColumn(modifier.fillMaxSize(), state = state, contentPadding = padding) {
         item(key = "header", contentType = "header") {
             Header(shelf, top) { headerShown.value && moving() }
         }
+        item(key = "battery", contentType = "battery") { BatteryRow(shelf) }
         item(key = "note", contentType = "note") { EngineNote(shelf) }
         // Not while starting: the list may simply not have arrived yet.
         val empty = groups.going.isEmpty() && groups.paused.isEmpty() && groups.failed.isEmpty()

@@ -250,7 +250,8 @@ class Engine:
 
     def done(self, task, seconds=40.0):
         wait(f'{task.name} to finish ({task.state} {task.done}/{task.total} {task.error})',
-             lambda: task.state in ('completed', 'error'), seconds)
+             # The state is set a moment before the path, by another thread
+             lambda: task.state == 'error' or task.state == 'completed' and task.file_path, seconds)
         return task
 
     def raw(self, url, seconds=30.0, **options) -> dict:
@@ -504,6 +505,48 @@ def check_web(web):
         check('the network going away for a while is waited out',
               digest(task.file_path) == sha(big), task.error)
 
+        print('servers with ways of their own')
+        slots = threading.Semaphore(4)
+
+        def counted(route, handler):
+            if not slots.acquire(blocking=False):
+                route.status = 403
+                return
+            route.status = 0
+            threading.Timer(0.6, slots.release).start()
+
+        web.add('/slots.bin', big, pace=4 * MB, hook=counted)
+        task = phone.done(phone.add(web.url + '/slots.bin'))
+        check('one that refuses too many connections is waited for',
+              task.state == 'completed' and digest(task.file_path) == sha(big), task.error)
+
+        turn = iter(range(10 ** 6))
+        web.add('/twins.bin', big, hook=lambda route, _: setattr(route, 'etag', f'"{next(turn) % 2}"'))
+        task = phone.done(phone.add(web.url + '/twins.bin'))
+        check('two servers that name the same file differently do no harm',
+              task.state == 'completed' and digest(task.file_path) == sha(big), task.error)
+
+        web.add('/login', b'<html>sign in</html>', ranges=False)
+        route = web.add('/portal.bin', big, pace=MB)
+        task = phone.add(web.url + '/portal.bin')
+        wait('some of it', lambda: task.done > 256 << 10)
+        route.redirect = web.url + '/login'
+        time.sleep(2)
+        route.redirect = ''
+        phone.done(task)
+        check('a login page on the way for a while is not taken for the file',
+              task.state == 'completed' and digest(task.file_path) == sha(big), task.error)
+
+        entry = relay._Entry('http://www.x.test/a')
+        entry.set_cookie('www.x.test', 'a=1; Domain=.x.test; Path=/')
+        entry.set_cookie('www.x.test', 'b=2; Secure')
+        entry.set_cookie('www.x.test', 'c=3; Domain=y.test')
+        check('cookies go where they are meant for',
+              entry.cookies_for('dl.x.test', False) == ['a=1'] and entry.cookies_for('z.test', True) == []
+              and entry.cookies_for('www.x.test', True) == ['a=1', 'b=2'])
+        check('the phone\'s log is told no logins or keys', relay._NAMELESS.sub(
+              r'\1\2', 'URI=https://me:pw@host/f.bin?key=1 end') == 'URI=https://host/f.bin end')
+
         mark = len(web.carried)
         web.add('/limit.bin', big)
         began = time.monotonic()
@@ -592,8 +635,9 @@ def check_ytdlp(web):
     from yt_dlp.downloader.http import HttpFD
     data = os.urandom(3 * MB)
     scale(CHUNK=512 << 10)
-    ydl = YoutubeDL({'quiet': True, 'noprogress': True, 'retries': 1, 'fragment_retries': 1,
-                     'concurrent_fragment_downloads': 4})
+    options = {'quiet': True, 'noprogress': True, 'retries': 1, 'fragment_retries': 1,
+               'concurrent_fragment_downloads': 4}
+    ydl = YoutubeDL(options)
 
     def fetch(path, **info):
         target = ROOT / 'ytdlp' / path.strip('/')
@@ -633,6 +677,7 @@ def check_ytdlp(web):
         f'#EXTINF:4,\ns{n}.ts\n' for n in range(3)) + '#EXT-X-ENDLIST\n').encode())
     mark = len(web.carried)
     target = ROOT / 'ytdlp' / 'hls.ts'
+    ydl = YoutubeDL(options)                # with none of the connections used above
     HlsFD(ydl, ydl.params).download(str(target), {'url': web.url + '/list.m3u8', 'protocol':
                                                   'm3u8_native', 'ext': 'ts'})
     check('HLS fragments too: in pieces, no connection used twice',

@@ -140,6 +140,17 @@ private fun Tabs(
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var adding by rememberSaveable { mutableStateOf(false) }
+    // The setting whose choices are up, or "". Here, so that the link page can close it.
+    val choosing = rememberSaveable { mutableStateOf("") }
+
+    // A link shared in from another app: nothing may stay up over its page.
+    LaunchedEffect(covered) {
+        if (!covered) return@LaunchedEffect
+        adding = false
+        choosing.value = ""
+        shelf.sheet.value = ""
+        shelf.removing.value = ArrayList()
+    }
 
     fun go(tab: Int) {
         focus.clearFocus()
@@ -174,8 +185,9 @@ private fun Tabs(
         HorizontalPager(
             state = pager,
             modifier = Modifier.fillMaxSize(),
-            // Let Pager prefetch in the direction of a swipe. Building adjacent
-            // tabs eagerly also starts settings queries before they are needed.
+            // The tabs next door are made before they slide in. What they must not do
+            // until they are settled on (ask, animate) they are told below.
+            beyondViewportPageCount = 1,
             userScrollEnabled = !shelf.selecting,
         ) { page ->
             // A preloaded tab may contain the same actions as the visible one.
@@ -201,6 +213,8 @@ private fun Tabs(
                         onLook = phone.onLook,
                         needsFileAccess = phone.needsFileAccess,
                         onFileAccess = phone.onFileAccess,
+                        current = pager.settledPage == SETTINGS,
+                        choosing = choosing,
                     )
                 }
             }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -63,6 +64,9 @@ class EngineRepository private constructor(private val app: Context) : Engine {
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val reads = ConcurrentHashMap<ReadLink, ReadInfo>()
     private val messageNumbers = AtomicLong()
+
+    private var handing: Job? = null                    // main thread only
+    private var handed = ""                             // what it is for; main thread only
 
     @Volatile
     private var visible = false
@@ -222,7 +226,7 @@ class EngineRepository private constructor(private val app: Context) : Engine {
 
     override fun open(id: String) {
         val name = state.value.downloads.firstOrNull { it.id == id }?.name.orEmpty()
-        hand(listOf(id), name) { Handover.open(app, it) }
+        hand("open", listOf(id), name) { Handover.open(app, it) }
     }
 
     override fun share(ids: Collection<String>) {
@@ -234,7 +238,7 @@ class EngineRepository private constructor(private val app: Context) : Engine {
             return
         }
         val name = whole.singleOrNull()?.name ?: "They"
-        hand(whole.map { it.id }, name) { Handover.share(app, it) }
+        hand("share", whole.map { it.id }, name) { Handover.share(app, it) }
     }
 
     override fun dismissMessage(number: Long) {
@@ -270,9 +274,22 @@ class EngineRepository private constructor(private val app: Context) : Engine {
             parsePreferences(list)
         }
 
-    /** Asks Python which files these made, and gives them to Android. */
-    private fun hand(ids: List<String>, name: String, give: (List<String>) -> String) {
-        scope.launch {
+    /**
+     * Asks Python which files these made, and gives them to Android. One at a time: the same
+     * again is ignored while it is under way, anything else takes its place. From the main thread.
+     */
+    private fun hand(verb: String, ids: List<String>, name: String, give: suspend (List<String>) -> String) {
+        val wanted = "$verb $ids"
+        if (handing?.isActive == true && handed == wanted) return
+        handing?.cancel()
+        handed = wanted
+        handing = scope.launch {
+            var opening = 0L
+            val slow = launch {
+                delay(SLOW)
+                opening = say("Opening…", isError = false)
+            }
+            var done = false
             try {
                 val paths = mutableListOf<String>()
                 connectWhenUp().use { client ->
@@ -281,7 +298,8 @@ class EngineRepository private constructor(private val app: Context) : Engine {
                         for (i in 0 until found.length()) paths.add(found.optString(i))
                     }
                 }
-                val answer = withContext(Dispatchers.Main) { give(paths) }
+                val answer = give(paths)
+                done = answer.isEmpty()
                 // Name the file itself where there is one, as its kind matters.
                 val about = if (answer == Handover.GONE) name else paths.firstOrNull()?.let { File(it).name } ?: name
                 handedMessage(answer, about)?.let { say(it, isError = true) }
@@ -290,7 +308,12 @@ class EngineRepository private constructor(private val app: Context) : Engine {
             } catch (e: Exception) {
                 Log.w(TAG, "could not hand the files over", e)
                 say("Could not get at those files", isError = true)
+            } finally {
+                slow.cancel()
+                if (opening != 0L) dismissMessage(opening)
             }
+            // The other app takes a moment to cover this one, and taps still land until it has.
+            if (done) delay(COVERING)
         }
     }
 
@@ -310,8 +333,11 @@ class EngineRepository private constructor(private val app: Context) : Engine {
         wake.trySend(Unit)
     }
 
-    private fun say(text: String, isError: Boolean) {
-        state.update { it.copy(message = Message(messageNumbers.incrementAndGet(), text, isError)) }
+    /** Answers with the message's number, for dismissMessage(). */
+    private fun say(text: String, isError: Boolean): Long {
+        val number = messageNumbers.incrementAndGet()
+        state.update { it.copy(message = Message(number, text, isError)) }
+        return number
     }
 
     /** Only works while the app is on screen, or the service is already up. */
@@ -482,6 +508,9 @@ class EngineRepository private constructor(private val app: Context) : Engine {
         private const val SAVE_EVERY = 5_000L
         // Inside the service's hold, so the foreground does not lapse between.
         private const val HOLD_AGAIN = 10_000L
+        // Opening or sharing that takes longer than this says so.
+        private const val SLOW = 300L
+        private const val COVERING = 700L
 
         @Volatile
         private var instance: EngineRepository? = null

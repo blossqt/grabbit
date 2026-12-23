@@ -178,6 +178,9 @@ class MainActivity : ComponentActivity() {
         }
         val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT, isDark)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        // With three buttons Android would lay a grey scrim over the tab bar. After the line above,
+        // which turns it on.
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         // The theme painted the phone's own mode behind the page; the page's may be the other.
         window.setBackgroundDrawable(ColorDrawable(if (isDark(resources)) 0xFF161619.toInt() else 0xFFE8E7EA.toInt()))
     }
