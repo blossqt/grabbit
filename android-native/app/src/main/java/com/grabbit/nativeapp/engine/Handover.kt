@@ -26,7 +26,7 @@ internal object Handover {
 
     /** The first file of several: Android has no way to open a torrent's folder. */
     suspend fun open(context: Context, paths: List<String>): String {
-        val file = withContext(Dispatchers.IO) { shared(paths).firstOrNull() } ?: return GONE
+        val file = withContext(Dispatchers.IO) { shared(context, paths).firstOrNull() } ?: return GONE
         return give(context) {
             Intent(Intent.ACTION_VIEW)
                 .setDataAndType(address(context, file), typeOf(file.name, "*/*"))
@@ -35,7 +35,7 @@ internal object Handover {
     }
 
     suspend fun share(context: Context, paths: List<String>): String {
-        val files = withContext(Dispatchers.IO) { shared(paths).toList() }
+        val files = withContext(Dispatchers.IO) { shared(context, paths).toList() }
         if (files.isEmpty()) return GONE
         return give(context) {
             val addresses = ArrayList<Uri>(files.map { address(context, it) })
@@ -56,9 +56,13 @@ internal object Handover {
         }
     }
 
-    // Only shared storage, where downloads are - never the app's private files.
-    private fun shared(paths: List<String>): Sequence<File> = paths.asSequence().map { File(it) }.filter {
-        it.isFile && it.canonicalPath.startsWith("/storage/")
+    // Only where downloads are: shared storage, and the folder the older Grabbit used without the
+    // storage permission - never the app's other private files.
+    private fun shared(context: Context, paths: List<String>): Sequence<File> {
+        val old = File(context.filesDir, "app/Download").canonicalPath + "/"
+        return paths.asSequence().map { File(it) }.filter {
+            it.isFile && it.canonicalPath.let { path -> path.startsWith("/storage/") || path.startsWith(old) }
+        }
     }
 
     private fun address(context: Context, file: File): Uri =

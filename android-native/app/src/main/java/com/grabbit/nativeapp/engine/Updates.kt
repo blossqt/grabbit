@@ -28,10 +28,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 
-// Its releases are marked as early versions, with tags of their own: the repository's latest
-// release is the other Grabbit.
+// The early version's releases are marked as such, with tags of their own. The stable build's are
+// the ordinary ones, tagged v<x.y.z>, which also carry the Windows app.
 private const val REPO = "blossqt/grabbit"
 private const val TAG = "native-v0.1."
+private val STABLE_TAG = Regex("""v\d+\.\d+\.\d+""")
+private val STABLE_APK = Regex("""Grabbit-((\d{1,3})\.(\d{1,2})\.(\d{1,2}))-arm64\.apk""")
 private const val DOWNLOADS = "https://github.com/$REPO/releases/download/"
 
 // Some networks slow each connection to a crawl after about 20 MB, so no connection carries much.
@@ -42,6 +44,7 @@ private const val TRIES = 6
 private const val CHECK_EVERY = 6L * 60 * 60 * 1000
 
 internal data class Release(
+    /** The APK's version code. */
     val number: Int,
     val page: String,
     val apk: String,
@@ -51,22 +54,28 @@ internal data class Release(
     val sumUrl: String?,
     val dm: String?,
     val dmSize: Long,
+    /** The APK's version name, as in its file's name. */
+    val version: String = "0.1.$number",
 )
 
-/** The newest release with an APK later than the installed one, from GitHub's list. */
-internal fun newerRelease(json: String, installed: Int): Release? {
+/**
+ * The newest release with an APK later than the installed one, from GitHub's list: an early
+ * version's, or with [stable] an ordinary one's.
+ */
+internal fun newerRelease(json: String, installed: Int, stable: Boolean = false): Release? {
     val list = JSONArray(json)
     return (0 until list.length()).map { list.getJSONObject(it) }.mapNotNull { one ->
         val tag = one.optString("tag_name")
-        val number = tag.removePrefix(TAG).toIntOrNull()
-        if (!tag.startsWith(TAG) || number == null || number <= installed || one.optBoolean("draft")) {
-            return@mapNotNull null
-        }
+        if (one.optBoolean("draft")) return@mapNotNull null
+        if (stable && (one.optBoolean("prerelease") || !STABLE_TAG.matches(tag))) return@mapNotNull null
         val assets = one.optJSONArray("assets") ?: return@mapNotNull null
         val files = (0 until assets.length()).map { assets.getJSONObject(it) }
             .filter { it.optString("browser_download_url").startsWith(DOWNLOADS) }
             .associateBy { it.optString("name") }
-        val name = "Grabbit-0.1.$number-arm64"
+        val (version, number) = (if (stable) stableVersion(files.keys) else earlyVersion(tag))
+            ?: return@mapNotNull null
+        if (number <= installed) return@mapNotNull null
+        val name = "Grabbit-$version-arm64"
         val apk = files["$name.apk"] ?: return@mapNotNull null
         val size = apk.optLong("size")
         val digest = apk.optString("digest").removePrefix("sha256:").lowercase().takeIf(::isSha256)
@@ -76,10 +85,27 @@ internal fun newerRelease(json: String, installed: Int): Release? {
         val dm = files["$name.dm"]
         Release(
             number, "https://github.com/$REPO/releases/tag/$tag", apk.optString("browser_download_url"),
-            size, digest, sum, dm?.optString("browser_download_url"), dm?.optLong("size") ?: 0,
+            size, digest, sum, dm?.optString("browser_download_url"), dm?.optLong("size") ?: 0, version,
         )
     }.maxByOrNull { it.number }
 }
+
+/** An early version's name and code, from its tag. */
+private fun earlyVersion(tag: String): Pair<String, Int>? {
+    if (!tag.startsWith(TAG)) return null
+    val number = tag.removePrefix(TAG).toIntOrNull() ?: return null
+    return "0.1.$number" to number
+}
+
+/**
+ * A stable APK's name and code, from its file's name and not the tag: a release that changes only
+ * the Windows app carries the last APK as it was. The code is worked out as in build.gradle.kts.
+ */
+private fun stableVersion(files: Set<String>): Pair<String, Int>? =
+    files.mapNotNull { STABLE_APK.matchEntire(it) }.map {
+        val (version, major, minor, patch) = it.destructured
+        version to 200_000_000 + major.toInt() * 10_000 + minor.toInt() * 100 + patch.toInt()
+    }.maxByOrNull { it.second }
 
 private fun isSha256(text: String) = text.length == 64 && text.all { it in '0'..'9' || it in 'a'..'f' }
 
@@ -101,6 +127,16 @@ internal sealed interface UpdateState {
     /** [release] is null when it was the check that failed. */
     data class Failed(val message: String, val release: Release?) : UpdateState
 }
+
+/** The later version there is, whatever is being done about it. */
+internal val UpdateState.release: Release?
+    get() = when (val state = this) {
+        is UpdateState.Available -> state.release
+        is UpdateState.Downloading -> state.release
+        is UpdateState.Asking -> state.release
+        is UpdateState.Failed -> state.release
+        else -> null
+    }
 
 /** Looking for a later version, fetching it and handing it over. Outlives the Settings page. */
 internal object Updates {
@@ -129,8 +165,10 @@ internal object Updates {
         checking = scope.launch {
             val next = try {
                 val newer = newerRelease(
-                    fetch("https://api.github.com/repos/$REPO/releases?per_page=50"),
+                    // Early versions are many, and must not push the stable ones off the page.
+                    fetch("https://api.github.com/repos/$REPO/releases?per_page=${if (BuildConfig.STABLE) 100 else 50}"),
                     BuildConfig.VERSION_CODE,
+                    BuildConfig.STABLE,
                 )
                 ensureActive()
                 if (newer == null) {
@@ -203,7 +241,7 @@ internal object Updates {
     private suspend fun download(context: Context, release: Release): Pair<File, ByteArray?> {
         val folder = folder(context)
         folder.mkdirs()
-        val name = "Grabbit-0.1.${release.number}-arm64"
+        val name = "Grabbit-${release.version}-arm64"
         folder.listFiles()?.filterNot { it.name.startsWith("$name.") }?.forEach { it.delete() }
 
         val apk = File(folder, "$name.apk")

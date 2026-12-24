@@ -458,9 +458,9 @@ def apk_signer_sha256(path: Path) -> str:
 
 
 # What the phone app is made from: the Android workflow's push paths, less the
-# version number on its own and the Windows app's parts build_apk.sh leaves out.
+# version number on its own and the Windows app's parts android-native/tools/pack.py leaves out.
 # A commit that changes none of these builds the APK the commit before it did.
-ANDROID_INPUTS = ('android', 'app/grabbit', 'build/android', '.github/workflows/android.yml',
+ANDROID_INPUTS = ('android-native', 'android/grabbit_mobile', 'app/grabbit', 'build/android', '.github/workflows/android.yml',
                   ':(exclude)app/grabbit/version.py', ':(exclude)app/grabbit/ui',
                   ':(exclude)app/grabbit/app.py', ':(exclude)app/grabbit/engine.py',
                   ':(exclude)app/grabbit/associations.py', ':(exclude)app/grabbit/player.py',
@@ -554,6 +554,9 @@ def fetch_apk(version: str, sha: str, dry_run: bool) -> Path:
         if recorded.exists() and recorded.read_text().split()[0] != sha256_of(built):
             fail(f'{built.name} does not match the checksum the build recorded for it')
         require_release_signed(built)
+        with zipfile.ZipFile(built) as inside:
+            if 'assets/python.zip' not in inside.namelist():      # android-native's; the older app had none
+                fail(f'{built.name} is not the app android-native/ builds')
 
         final = DIST / f'Grabbit-{version}-arm64.apk'
         DIST.mkdir(exist_ok=True)

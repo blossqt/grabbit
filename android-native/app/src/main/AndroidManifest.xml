@@ -43,7 +43,8 @@
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <!-- LAUNCHER, except in the stable build: there the alias below has the icon. -->
+                <category android:name="${activityCategory}" />
             </intent-filter>
 
             <!-- A link from another app's share sheet. -->
@@ -90,6 +91,19 @@
                 <data android:mimeType="application/x-bittorrent" />
             </intent-filter>
         </activity>
+
+        <!-- The older app's home-screen icons point at this name, and a launcher removes an
+             icon whose component is gone. Only the stable build, which updates that app, has it. -->
+        <activity-alias
+            android:name="org.kivy.android.PythonActivity"
+            android:targetActivity="com.grabbit.nativeapp.MainActivity"
+            android:enabled="${aliasEnabled}"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="${aliasCategory}" />
+            </intent-filter>
+        </activity-alias>
 
         <receiver android:name=".engine.ResumeReceiver" android:exported="false">
             <intent-filter>

@@ -7,6 +7,16 @@ plugins {
 val packed = layout.projectDirectory.dir("../generated")
 val abi = providers.gradleProperty("abi").getOrElse("arm64-v8a")
 
+// -Pstable=1.6.0 builds the update to the older, Kivy Grabbit: its id, and a version of its kind.
+val stable = providers.gradleProperty("stable").orNull
+// Above every code the older app had (1.5.87 was 102410587), and rising with the version.
+val stableCode = stable?.let { version ->
+    val parts = Regex("""(\d{1,3})\.(\d{1,2})\.(\d{1,2})""").matchEntire(version)
+        ?: throw GradleException("stable must be x.y.z, with y and z at most 99: $version")
+    val (major, minor, patch) = parts.destructured
+    200_000_000 + major.toInt() * 10_000 + minor.toInt() * 100 + patch.toInt()
+}
+
 android {
     namespace = "com.grabbit.nativeapp"
     compileSdk {
@@ -14,15 +24,23 @@ android {
     }
 
     defaultConfig {
-        // Not the Kivy app's id, so this installs beside it and touches none of its data.
-        applicationId = "com.grabbit.nativeapp"
+        // The early version does not have the Kivy app's id, so it installs beside it and touches
+        // none of its data. The stable one does, so it installs over it and keeps them.
+        applicationId = if (stable == null) "com.grabbit.nativeapp" else "com.grabbit.downloader"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("build").getOrElse("1").toInt()
-        versionName = "0.1.${versionCode}"
+        versionCode = stableCode ?: providers.gradleProperty("build").getOrElse("1").toInt()
+        versionName = stable ?: "0.1.${versionCode}"
         ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "DEMO", "false")
+        buildConfigField("boolean", "STABLE", "${stable != null}")
+        // Which component carries the home-screen icon: see the manifest.
+        val launcher = "android.intent.category.LAUNCHER"
+        val none = "android.intent.category.DEFAULT"
+        manifestPlaceholders["activityCategory"] = if (stable == null) launcher else none
+        manifestPlaceholders["aliasCategory"] = launcher
+        manifestPlaceholders["aliasEnabled"] = "${stable != null}"
     }
 
     signingConfigs {
