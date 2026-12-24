@@ -18,18 +18,21 @@ apk() {   # apk <release|demo|debug|androidTest>
   else find "$APKS" -path "*/$1/*" -name '*.apk' | grep -v androidTest | head -1; fi
 }
 
-# A freshly booted CI image can leave a Pixel Launcher ANR over Grabbit.
-# Only dismiss that launcher dialog. Never dismiss a Grabbit failure.
+# A launcher ANR can cover the app even when Android reports Grabbit as focused.
+dismiss_launcher() {
+  local button
+  button=$(python3 android-native/tools/launcher_dialog.py) || return 1
+  [ -n "$button" ] || return 1
+  echo "Closing stalled launcher in the disposable emulator"
+  adb shell input tap $button
+  sleep 2
+}
+
 check_launcher() {
-  # Window titles differ between images. Read the actual system dialog, not
-  # just the focused window (which can still be the app behind the dialog).
-  if adb shell dumpsys window windows | grep -iE '(not responding|ANR|Application Error).*launcher' >/dev/null ||
-     [ "$1" = home-light ] || [ "$1" = real-link ]; then
-    if timeout 12 adb shell uiautomator dump /sdcard/dialog.xml >/dev/null 2>&1 &&
-       adb shell cat /sdcard/dialog.xml | grep -iE 'Pixel Launcher.*responding' >/dev/null; then
-      echo "Closing stalled Pixel Launcher in the disposable emulator"
-      adb shell am force-stop com.google.android.apps.nexuslauncher
-      sleep 2
+  if [ "$1" = home-light ] || [ "$1" = real-link ] || [ "$1" = speed ] ||
+     adb shell dumpsys window windows | grep -iE '(not responding|ANR|Application Error).*(launcher|quickstep)' >/dev/null; then
+    if timeout 12 adb shell uiautomator dump /sdcard/dialog.xml >/dev/null 2>&1; then
+      adb shell cat /sdcard/dialog.xml | dismiss_launcher || true
     fi
   fi
 }
@@ -63,6 +66,12 @@ tap() {
     fail "Could not inspect the emulator screen"; return 1
   }
   adb shell cat /sdcard/ui.xml > shots/real-link.xml
+  if dismiss_launcher < shots/real-link.xml; then
+    timeout 15 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || {
+      fail "Could not inspect the screen after closing the launcher"; return 1
+    }
+    adb shell cat /sdcard/ui.xml > shots/real-link.xml
+  fi
   local at
   at=$(python3 -c '
 import re, sys
