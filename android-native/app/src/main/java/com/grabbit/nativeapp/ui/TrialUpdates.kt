@@ -42,8 +42,8 @@ internal fun TrialUpdates() {
             when (now) {
                 UpdateState.Idle, UpdateState.Checking -> ""
                 UpdateState.UpToDate -> "This is the newest version."
-                is UpdateState.Available -> "${now.note} Version 0.1.${now.release.number} is out.".trim()
-                is UpdateState.Downloading -> "Version 0.1.${now.release.number} is out."
+                is UpdateState.Available -> "${now.note} Version ${now.release.version} is out.".trim()
+                is UpdateState.Downloading -> "Version ${now.release.version} is out."
                 is UpdateState.Asking -> "Android asks before it updates, and Grabbit closes while it does. " +
                     "If nothing asked, tap Install."
                 is UpdateState.Failed -> now.message

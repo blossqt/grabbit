@@ -18,6 +18,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import com.grabbit.nativeapp.BuildConfig
 import com.grabbit.nativeapp.ui.noteRealDownload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -139,6 +140,8 @@ class EngineService : Service() {
                     // Two Pythons must never share the download list.
                     leaving?.finish(LEAVE_TIMEOUT)
                     leaving = null
+                    // What the app this one replaced left behind: first, for the room it takes.
+                    if (BuildConfig.STABLE) OldGrabbit.clear(applicationContext)
                     PythonHome.ensure(applicationContext)
                 }
                 // Forking is slow enough to stay off the main thread. Not cancellable,

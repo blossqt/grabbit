@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- What the FileProvider may hand to other apps: shared storage only, where
-     downloads are, never the app's private files. -->
+<!-- What the FileProvider may hand to other apps: where downloads are, and
+     never the app's other private files. -->
 <paths>
     <external-path name="shared" path="." />
     <external-files-path name="app" path="." />
     <!-- SD cards and other volumes. -->
     <root-path name="volumes" path="storage/" />
+    <!-- Where the older Grabbit saved without the storage permission. -->
+    <files-path name="older" path="app/Download/" />
 </paths>
