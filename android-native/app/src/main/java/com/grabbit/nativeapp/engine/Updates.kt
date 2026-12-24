@@ -124,7 +124,6 @@ internal object Updates {
         // A half-fetched update is worth asking about again at once.
         val half = folder(app).list()?.any { it.endsWith(".part") } == true
         if (quiet && !half && time - kept.getLong("checked", 0) in 0 until CHECK_EVERY) return
-        kept.edit().putLong("checked", time).apply()
         checking?.cancel()
         if (!quiet) flow.value = UpdateState.Checking
         checking = scope.launch {
@@ -135,6 +134,8 @@ internal object Updates {
                 )
                 ensureActive()
                 if (newer == null) {
+                    // Only this answer can wait: one that failed, or found something, is asked for again.
+                    kept.edit().putLong("checked", time).apply()
                     folder(app).deleteRecursively()
                     UpdateState.UpToDate
                 } else UpdateState.Available(newer)

@@ -66,7 +66,7 @@ def details(host, task) -> dict:
 
 
 def _general(task) -> list:
-    size = human_size(task.total)
+    size = human_size(task.total) if task.total else ''
     lines = [('Name', task.name or task.source),
              ('Status', task.status_text),
              ('Size', size or 'Unknown'),
@@ -179,6 +179,13 @@ def rename(host, task_id: str, wanted: str) -> dict:
         if os.path.islink(old):
             raise ValueError('This file cannot be renamed')
         new = os.path.join(folder, name)
+        others = [other for other in engine.store if other is not task]
+        # The same video fetched twice is one file on two rows: both follow it.
+        sharing = [other for other in others if other.state == State.COMPLETED
+                   and other.file_path and os.path.normpath(other.file_path) == os.path.normpath(old)]
+        # Removing the download that holds this name would delete the renamed file.
+        if any(_claims(other, new) for other in others if other not in sharing):
+            raise ValueError('Another download in the list uses that name')
         try:
             _move(old, new)
         except FileExistsError:
@@ -186,13 +193,23 @@ def rename(host, task_id: str, wanted: str) -> dict:
         except OSError as exc:
             log.warning('could not rename %s: %s', old, exc)
             raise ValueError('The file could not be renamed') from None
-        _remember(task, old, new)
+        for each in (task, *sharing):
+            _remember(each, old, new)
         engine.store.mark_dirty()
         engine.store.save(force=True)
     if host.service is not None:
         host.service.index([old, new])      # the old one drops out of the index
     engine.on_change()
     return {'name': name}
+
+
+def _claims(task, path: str) -> bool:
+    """Whether another download says this path is its file, there or not."""
+    if task.is_torrent:
+        return False                # it goes by what is on the disk
+    names = [task.file_path or task.out, *(task.media or {}).get('files', [])]
+    return any(name and os.path.normpath(os.path.join(task.save_dir, name)).lower()
+               == os.path.normpath(path).lower() for name in names)
 
 
 def _checked(wanted: str, extension: str) -> str:
@@ -227,7 +244,11 @@ def _move(old: str, new: str) -> None:
             and name not in os.listdir(folder or '.')):
         between = old + '.renaming'
         _claim(old, between)
-        _claim(between, new)
+        try:
+            _claim(between, new)
+        except OSError:
+            _claim(between, old)        # the task still says old
+            raise
         return
     _claim(old, new)
 

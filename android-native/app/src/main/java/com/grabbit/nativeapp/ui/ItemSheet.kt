@@ -30,7 +30,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,9 +51,8 @@ import kotlinx.coroutines.launch
 /** What can be done with one download: it comes up when one is held down. */
 @Composable
 fun ItemSheet(shelf: Shelf) {
-    // Held here: both go on after the sheet that asked for them has gone.
-    var details by rememberSaveable { mutableStateOf("") }
-    var renaming by rememberSaveable { mutableStateOf("") }
+    var details by shelf.details
+    var renaming by shelf.renaming
     val id = shelf.sheet.value
     if (id.isNotEmpty()) key(id) { SheetFor(shelf, id, { details = id }, { renaming = id }) }
     if (details.isNotEmpty()) key(details) { DetailsSheet(shelf, details) { details = "" } }

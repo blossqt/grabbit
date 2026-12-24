@@ -149,6 +149,8 @@ private fun Tabs(
         adding = false
         choosing.value = ""
         shelf.sheet.value = ""
+        shelf.details.value = ""
+        shelf.renaming.value = ""
         shelf.removing.value = ArrayList()
     }
 
