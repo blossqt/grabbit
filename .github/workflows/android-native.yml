@@ -209,12 +209,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: grabbit-native-arm64-v8a, path: apk }
       - run: |
-          apk="New-Grabbit-0.1.${{ github.run_number }}-arm64.apk"
+          apk="Grabbit-0.1.${{ github.run_number }}-arm64.apk"
           mv "$(find apk -name 'Grabbit-native-test-*.apk' | head -1)" "$apk"
           python3 build/leakcheck.py --text android-native/RELEASE.md
           python3 build/leakcheck.py --zip "$apk"
           sha256sum "$apk" > "$apk.sha256"
           gh release create "$TAG" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title "New Grabbit 0.1.${{ github.run_number }} (early version)" \
+            --prerelease --latest=false --title "Grabbit 0.1.${{ github.run_number }} (early version)" \
             --notes-file android-native/RELEASE.md
           gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '"latest is still " + .tagName'

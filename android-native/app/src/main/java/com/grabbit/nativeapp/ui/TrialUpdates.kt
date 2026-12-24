@@ -6,11 +6,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.grabbit.nativeapp.BuildConfig
+import com.grabbit.nativeapp.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -64,7 +66,7 @@ internal fun TrialUpdates() {
     var message by remember { mutableStateOf("") }
     var found by remember { mutableStateOf<Release?>(null) }
     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("New Grabbit ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+        Text("${stringResource(R.string.app_name)} ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
         var moving by remember { mutableStateOf("") }
         LaunchedEffect(Unit) {
             while (true) {

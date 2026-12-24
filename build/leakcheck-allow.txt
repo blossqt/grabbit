@@ -3,3 +3,8 @@
 sha256:cf101fc0a6a1b851a6a983c81748c3bd1401648d465ef39e71f31a6511e512bf  # app/grabbit/ui/backdrop.jpg: the glass backdrop
 sha256:fd35794216704adadbc8f9cdeb8eec3ac3efc13918e246f9b35d3e8055685d7b  # build/android/icon.png: the icon
 sha256:cdf0f047f6903812519cf68fd4a6855af513ac384f64acdbe76523d80cdd378e  # build/android/presplash.png: the start-up picture
+# Compiled Python modules in the Android APK. Contents are still scanned.
+assets/python.zip > app/gallery-dl/gallery_dl/cookies.pyc
+assets/python.zip > app/gallery-dl/requests/cookies.pyc
+assets/python.zip > app/packages/yt_dlp/cookies.pyc
+assets/python.zip > lib/python3.14/http/cookies.pyc

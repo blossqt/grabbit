@@ -1,9 +1,9 @@
-**An early version** of a new Grabbit for Android phones, written from scratch to be smoother. It installs beside the Grabbit you have and does not replace it or touch its downloads.
+**Grabbit for Android** is an early version for 64-bit ARM phones running Android 8 or later. It installs alongside the original Grabbit and keeps its downloads separate. Both icons say Grabbit. Check the version in Settings to identify this build.
 
-- A new look: four tabs, a grid of your downloads, light and dark.
-- Videos, photos, files and torrents, from a pasted link or from another app's share button.
-- Downloads come in pieces, for connections that slow down after a while. Not in pieces: torrents, sites that cannot resume, and links that work only once.
+- Browse downloads in a grid, search for files and track active downloads in light or dark mode.
+- Paste or share a link to download videos, photos, files and torrents.
+- Grabbit splits supported downloads into smaller requests to help on connections that slow down over time.
 
-**After installing:** open it, wait a few seconds, and tap **Speed up now** at the top of Settings. Android runs a newly installed app slowly until the phone has been charging and idle for a while; this does it at once.
+After installation, open Settings and tap **Speed up now** to let Android optimize the app.
 
-Needs Android 8 or newer on a 64-bit ARM phone. Not there yet: renaming files, choosing the download folder, and installing its own updates (Settings says when there is one).
+Settings can check for updates. Install updates manually. File renaming and download folder selection are still in development.
