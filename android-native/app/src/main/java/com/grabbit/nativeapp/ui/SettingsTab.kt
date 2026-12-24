@@ -222,6 +222,8 @@ fun SettingsTab(
                                 fontSize = 13.sp,
                             )
                         }
+                        // Under "Downloads at once", as in the Kivy app.
+                        if (preference.key == "android_downloads_at_once") FolderRow(engine)
                     }
                 }
             }

@@ -74,6 +74,9 @@ class Shelf(
     val removing: MutableState<ArrayList<String>>,
     /** Whose sheet is open: held down on. "" for none. */
     val sheet: MutableState<String>,
+    /** Whose details, and whose new name, are up: both go on after the sheet has gone. */
+    val details: MutableState<String>,
+    val renaming: MutableState<String>,
     val searchWords: MutableState<String>,
     val searchKind: MutableState<String>,
 ) {
@@ -165,9 +168,11 @@ fun rememberShelf(home: () -> Home, engine: Engine, initialSelection: List<Strin
     val picked = rememberSaveable { mutableStateOf(ArrayList(initialSelection)) }
     val removing = rememberSaveable { mutableStateOf(ArrayList<String>()) }
     val sheet = rememberSaveable { mutableStateOf("") }
+    val details = rememberSaveable { mutableStateOf("") }
+    val renaming = rememberSaveable { mutableStateOf("") }
     val words = rememberSaveable { mutableStateOf("") }
     val kind = rememberSaveable { mutableStateOf("all") }
-    return remember(home, engine) { Shelf(home, engine, picked, removing, sheet, words, kind) }
+    return remember(home, engine) { Shelf(home, engine, picked, removing, sheet, details, renaming, words, kind) }
 }
 
 /** The face of one download, kept while a removed one fades out. */

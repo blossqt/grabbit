@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [check_native.py, check_relay.py ship pause app, check_relay.py web tls, check_relay.py ytdlp speed]
+        check: [check_native.py, check_folder.py, check_details.py, check_relay.py ship pause app, check_relay.py web tls, check_relay.py ytdlp speed]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -157,12 +157,22 @@ jobs:
         run: |
           cd android-native/app/build/outputs/apk/release
           mv app-release.apk Grabbit-native-test-${{ github.run_number }}.apk
+          # The profile the app's own updater installs beside the APK. Which numbered folder is for
+          # which Android is said only in output-metadata.json: take the one for Android 12 and up.
+          python3 - <<'EOF' || echo '::warning::no baseline profile to attach'
+          import json, shutil
+          for one in json.load(open('output-metadata.json'))['baselineProfiles']:
+              if one['maxApi'] >= 31:
+                  shutil.copy(one['baselineProfiles'][0], 'Grabbit-native-test-${{ github.run_number }}.dm')
+                  break
+          EOF
           unzip -v *.apk | sort -k3 -n -r | head -25
       - uses: actions/upload-artifact@v4
         with:
           name: grabbit-native-${{ matrix.abi }}
           path: |
             android-native/app/build/outputs/apk/**/*.apk
+            android-native/app/build/outputs/apk/release/*.dm
             android-native/app/build/outputs/apk/demo/**/*.dm
           retention-days: 30
 
@@ -214,7 +224,15 @@ jobs:
           python3 build/leakcheck.py --text android-native/RELEASE.md
           python3 build/leakcheck.py --zip "$apk"
           sha256sum "$apk" > "$apk.sha256"
-          gh release create "$TAG" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          python3 build/leakcheck.py --text "$apk.sha256"
+          files=("$apk" "$apk.sha256")
+          dm=$(find apk -name 'Grabbit-native-test-*.dm' | head -1)
+          if [ -n "$dm" ]; then
+            mv "$dm" "${apk%.apk}.dm"
+            python3 build/leakcheck.py --zip "${apk%.apk}.dm"
+            files+=("${apk%.apk}.dm")
+          fi
+          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false --title "Grabbit 0.1.${{ github.run_number }} (early version)" \
             --notes-file android-native/RELEASE.md
           gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '"latest is still " + .tagName'

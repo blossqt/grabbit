@@ -50,6 +50,14 @@ link uses a connection of its own; closing it means the answer is no longer want
 - `set_preference` `{key,value}`: saves one, has the running engine take it up, and answers the list as it
   then is. An unknown key or a value not on offer is an error. (Named apart from host.py's `settings`,
   which only reads again what another process saved.)
+- `folder` `{}`: `{chosen,actual,name,default,writable}`: where downloads are saved. chosen is "" for the
+  default; actual is where saves go now; name is actual for people ("Download/Grabbit", "SD card/Films").
+- `set_folder` `{path}`: an absolute path under /storage, "" for the default; saves it and answers as
+  `folder`. One that cannot be written is kept with writable false, and saves go to the default.
+- `details` `{task}`: `{general:[[label,value]],files:[{name,path,size,done,openable}],
+  peers:[{address,client,down,up,progress}],trackers:[[url,state]],log:[text]}`, all worded for people.
+- `rename` `{task,name}`: `{name}`. A finished download of one file, not a torrent. The extension is kept, an
+  existing file is never written over, and asking again for the name it has is no error.
 - `ping`: boot
 
 Python stops by itself after a minute with nothing to do and nobody asking.

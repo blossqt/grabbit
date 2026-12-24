@@ -121,6 +121,13 @@ if [ "${2:-}" = quick ]; then
   adb shell cmd package compile -m speed-profile -f $APP > /dev/null; state
   for page in settings home; do scroll 'compiled by hand' $page; done
   shot after
+  adb shell am force-stop $APP; adb shell am start -W -n $MAIN --ez demo true --es screen home > /dev/null; sleep 6
+  for page in Details Rename; do    # what holding a finished download down offers
+    adb shell input swipe 180 700 180 700 900; sleep 2; shot "held-$page"
+    tap $page && { sleep 3; shot "$page"; }
+    adb shell input keyevent BACK; sleep 1; adb shell input keyevent BACK; sleep 2
+    adb shell am start -n $MAIN --ez demo true --es screen home > /dev/null; sleep 3
+  done
   adb logcat -d -b crash | tail -40
   [ $failed = 0 ] && echo 'QUICK CHECK PASSED'; exit $failed
 fi

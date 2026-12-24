@@ -51,14 +51,17 @@ import kotlinx.coroutines.launch
 /** What can be done with one download: it comes up when one is held down. */
 @Composable
 fun ItemSheet(shelf: Shelf) {
+    var details by shelf.details
+    var renaming by shelf.renaming
     val id = shelf.sheet.value
-    if (id.isEmpty()) return
-    key(id) { SheetFor(shelf, id) }
+    if (id.isNotEmpty()) key(id) { SheetFor(shelf, id, { details = id }, { renaming = id }) }
+    if (details.isNotEmpty()) key(details) { DetailsSheet(shelf, details) { details = "" } }
+    if (renaming.isNotEmpty()) key(renaming) { RenameDialog(shelf, renaming) { renaming = "" } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SheetFor(shelf: Shelf, id: String) {
+private fun SheetFor(shelf: Shelf, id: String, onDetails: () -> Unit, onRename: () -> Unit) {
     val face = shelf.face(id).value
     val gone by remember(shelf, id) { derivedStateOf { shelf.download(id) == null } }
     if (face == null) {
@@ -112,7 +115,7 @@ private fun SheetFor(shelf: Shelf, id: String) {
                 }
             }
             Detail(shelf, id, face.state == Doing.ERROR)
-            Actions(shelf, id, face, ::leave)
+            Actions(shelf, id, face, ::leave, onDetails, onRename)
         }
     }
 }
@@ -136,7 +139,14 @@ private fun Detail(shelf: Shelf, id: String, failed: Boolean) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Actions(shelf: Shelf, id: String, face: CardFace, leave: (() -> Unit) -> Unit) {
+private fun Actions(
+    shelf: Shelf,
+    id: String,
+    face: CardFace,
+    leave: (() -> Unit) -> Unit,
+    onDetails: () -> Unit,
+    onRename: () -> Unit,
+) {
     val one = listOf(id)
     FlowRow(
         Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 22.dp),
@@ -162,6 +172,11 @@ private fun Actions(shelf: Shelf, id: String, face: CardFace, leave: (() -> Unit
             }
             Action(icon, words) { leave { shelf.toggle(id) } }
         }
+        // A torrent keeps its names, so that it can be shared.
+        if (face.finished && face.state == Doing.COMPLETED && face.kind != Kind.TORRENT) {
+            Action(Icons.Paste, "Rename") { leave(onRename) }
+        }
+        Action(Icons.Document, "Details") { leave(onDetails) }
         Action(Icons.Check, "Select") { leave { shelf.select(one) } }
         Action(Icons.Trash, "Remove") { leave { shelf.askToRemove(one) } }
     }

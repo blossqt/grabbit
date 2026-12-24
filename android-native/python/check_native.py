@@ -112,7 +112,7 @@ def lay_out() -> tuple:
     """(<files>/python/app, nativeLibraryDir) as the app would have them."""
     app = ROOT / 'app'
     (app / 'packages').mkdir(parents=True)
-    for name in ('native_main.py', 'native_host.py'):
+    for name in ('native_main.py', 'native_host.py', 'native_folder.py', 'native_details.py'):
         shutil.copy(HERE / name, app / name)
     (app / 'grabbit').symlink_to(REPO / 'app' / 'grabbit')
     (app / 'grabbit_mobile').symlink_to(REPO / 'android' / 'grabbit_mobile')
