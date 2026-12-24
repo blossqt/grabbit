@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -13,58 +14,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.grabbit.nativeapp.BuildConfig
 import com.grabbit.nativeapp.R
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import com.grabbit.nativeapp.engine.Prepare
+import com.grabbit.nativeapp.engine.Release
+import com.grabbit.nativeapp.engine.UpdateState
+import com.grabbit.nativeapp.engine.Updates
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import java.net.HttpURLConnection
-import java.net.URL
-
-// Its releases are marked as early versions, with tags of their own: the repository's latest
-// release is the other Grabbit.
-private const val REPO = "blossqt/grabbit"
-private const val TAG = "native-v0.1."
-
-internal class Release(val number: Int, val page: String)
-
-/** The newest release later than the installed one, from GitHub's list. */
-internal fun newerRelease(json: String, installed: Int): Release? {
-    val list = JSONArray(json)
-    return (0 until list.length()).map { list.getJSONObject(it) }.mapNotNull { one ->
-        val tag = one.optString("tag_name")
-        val number = tag.removePrefix(TAG).toIntOrNull()
-        if (!tag.startsWith(TAG) || number == null || number <= installed || one.optBoolean("draft")) null
-        else Release(number, "https://github.com/$REPO/releases/tag/$tag")
-    }.maxByOrNull { it.number }
-}
-
-private fun fetch(path: String): String {
-    val url = URL("https://api.github.com/repos/$REPO/$path")
-    val connection = url.openConnection() as HttpURLConnection
-    try {
-        connection.connectTimeout = 6000
-        connection.readTimeout = 8000
-        connection.setRequestProperty("User-Agent", "Grabbit-Native")
-        check(connection.responseCode == 200)
-        return connection.inputStream.bufferedReader().use { it.readText() }
-    } finally {
-        connection.disconnect()
-    }
-}
-
-private suspend fun latest(): Release? = withContext(Dispatchers.IO) {
-    newerRelease(fetch("releases?per_page=50"), BuildConfig.VERSION_CODE)
-}
 
 @Composable
 internal fun TrialUpdates() {
-    val scope = rememberCoroutineScope()
     val browser = LocalUriHandler.current
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    var found by remember { mutableStateOf<Release?>(null) }
+    val context = LocalContext.current
+    val state by Updates.state.collectAsState()
+    var blocked by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { Updates.check(context, quiet = true) }
     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("${stringResource(R.string.app_name)} ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
         var moving by remember { mutableStateOf("") }
@@ -75,6 +37,18 @@ internal fun TrialUpdates() {
             }
         }
         if (moving.isNotEmpty()) Text("Scrolling: $moving", style = MaterialTheme.typography.bodyMedium)
+        val now = state
+        val message = blocked.ifEmpty {
+            when (now) {
+                UpdateState.Idle, UpdateState.Checking -> ""
+                UpdateState.UpToDate -> "This is the newest version."
+                is UpdateState.Available -> "${now.note} Version 0.1.${now.release.number} is out.".trim()
+                is UpdateState.Downloading -> "Version 0.1.${now.release.number} is out."
+                is UpdateState.Asking -> "Android asks before it updates, and Grabbit closes while it does. " +
+                    "If nothing asked, tap Install."
+                is UpdateState.Failed -> now.message
+            }
+        }
         if (message.isNotEmpty()) {
             Text(
                 message,
@@ -82,34 +56,46 @@ internal fun TrialUpdates() {
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        val available = found
-        if (available != null) {
-            SoftButton("Get it from GitHub", {
-                try {
-                    browser.openUri(available.page)
-                } catch (_: Exception) {
-                    message = "Could not open GitHub. Check your browser and try again."
-                }
-            })
-        } else {
-            SoftButton(if (busy) "Checking…" else "Check for updates", {
-                busy = true
-                message = "" // so that the same answer is said again
-                scope.launch {
-                    try {
-                        val newer = latest()
-                        found = newer
-                        message = if (newer == null) "This is the newest version."
-                            else "Version 0.1.${newer.number} is out."
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        message = "Could not check for updates. Check your connection and try again."
-                    } finally {
-                        busy = false
-                    }
-                }
-            }, enabled = !busy)
+        val open: (String) -> Unit = { address ->
+            try {
+                browser.openUri(address)
+            } catch (_: Exception) {
+                blocked = "Could not open GitHub. Check your browser and try again."
+            }
+        }
+        val install: (Release) -> Unit = { release ->
+            blocked = ""
+            try {
+                val ask = Prepare.permission(context)
+                if (ask != null) context.startActivity(ask) else Updates.update(context, release)
+            } catch (_: RuntimeException) {
+                blocked = "Android would not open the page that allows installing."
+            }
+        }
+        when (now) {
+            UpdateState.Idle, UpdateState.UpToDate, UpdateState.Checking -> {
+                val busy = now == UpdateState.Checking
+                SoftButton(if (busy) "Checking…" else "Check for updates", {
+                    blocked = ""
+                    Updates.check(context, quiet = false)
+                }, enabled = !busy)
+            }
+            is UpdateState.Available -> SoftButton("Update", { install(now.release) })
+            is UpdateState.Downloading -> {
+                SoftButton("Downloading ${now.percent}%", {}, enabled = false)
+                SoftButton("Cancel", { Updates.cancel() })
+            }
+            is UpdateState.Asking -> SoftButton("Install", { install(now.release) })
+            is UpdateState.Failed -> {
+                val release = now.release
+                SoftButton("Try again", {
+                    if (release == null) {
+                        blocked = ""
+                        Updates.check(context, quiet = false)
+                    } else install(release)
+                })
+                if (release != null) SoftButton("Get it from GitHub", { open(release.page) })
+            }
         }
     }
 }

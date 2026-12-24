@@ -2,6 +2,7 @@ package com.grabbit.nativeapp.engine
 
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
 
 /**
  * What the screens know about the downloader, and what they can ask of it.
@@ -161,6 +162,10 @@ interface Engine {
     suspend fun settings(): List<Preference>
     /** Changes one and answers with all of them as they then are; throws EngineException. */
     suspend fun set(key: String, value: String): List<Preference>
+
+    /** Any other question of PROTOCOL.md that does no harm asked twice; throws EngineException. */
+    suspend fun ask(op: String, params: JSONObject = JSONObject()): Any? =
+        throw EngineException("The downloader is not running")
 }
 
 class EngineException(message: String) : Exception(message)

@@ -24,6 +24,8 @@ from grabbit.settings import VIDEO_QUALITIES
 from grabbit.tasks import KIND_IMAGE, KIND_MEDIA, State
 from grabbit.util import human_duration, human_size, site_name
 
+import native_details
+import native_folder
 from grabbit_mobile import host as host_mod
 from grabbit_mobile import wire
 from grabbit_mobile.background import RETRY
@@ -290,6 +292,10 @@ class NativeHost(host_mod.Host):
             return preferences(self.settings)
         if op == 'set_preference':
             return self.set_preference(request.get('key'), request.get('value'))
+        if op in native_folder.OPS:
+            return native_folder.answer(self, op, request)
+        if op in native_details.OPS:
+            return native_details.answer(self, op, request)
         if op == 'resume' and not self.engine.running:
             raise ValueError('The download engine is not running')
         return super().answer(request)

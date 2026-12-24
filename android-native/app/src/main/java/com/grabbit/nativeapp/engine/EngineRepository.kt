@@ -255,14 +255,14 @@ class EngineRepository private constructor(private val app: Context) : Engine {
     }
 
     /** On a connection of its own, as open() and share() are. */
-    private suspend fun askPreferences(op: String, params: JSONObject): List<Preference> =
+    override suspend fun ask(op: String, params: JSONObject): Any? =
         withContext(Dispatchers.Default) {
-            val result = try {
+            try {
                 try {
                     connectWhenUp().use { it.call(op, params) }
                 } catch (e: IOException) {
                     // Once more, as read() does: asking or setting twice does no harm.
-                    Log.i(TAG, "lost the downloader over the settings; trying again", e)
+                    Log.i(TAG, "lost the downloader over $op; trying again", e)
                     connectWhenUp().use { it.call(op, params) }
                 }
             } catch (e: IOException) {
@@ -270,7 +270,11 @@ class EngineRepository private constructor(private val app: Context) : Engine {
             } catch (e: JSONException) {
                 throw EngineException("The downloader's answer made no sense")
             }
-            val list = result as? JSONArray ?: throw EngineException("The downloader's answer made no sense")
+        }
+
+    private suspend fun askPreferences(op: String, params: JSONObject): List<Preference> =
+        withContext(Dispatchers.Default) {
+            val list = ask(op, params) as? JSONArray ?: throw EngineException("The downloader's answer made no sense")
             parsePreferences(list)
         }
 
