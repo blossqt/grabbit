@@ -11,6 +11,8 @@ media = load_media()
 from grabbit import choices
 from grabbit.settings import Settings
 s = Settings()
+base = media.base_params
+media.base_params = lambda *a: {**base(*a), 'js_runtimes': {'quickjs': {'path': '/usr/local/bin/qjs'}}}
 print('runtimes', media.base_params(s).get('js_runtimes'))
 LINKS = ['dQw4w9WgXcQ', 'kJQP7kiw5Fk', '9bZkp7q19f0', '0e3GPea1Tyg', 'JGwWNGJdvx8', 'fJ9rUzIMcZQ', 'RgKAFK5djSk', 'XqZsoesa55w', 'njX2bu-_Vw4', 'OPf0YbXqDm0']
 for v in LINKS:
@@ -19,7 +21,7 @@ for v in LINKS:
     for way in ('quick', 'full'):
         began = time.monotonic()
         y = media.make_ydl(s)
-        y.grabbit_job = SimpleNamespace(media={'retries': int(way == 'full')})
+        y.grabbit_job = SimpleNamespace(paused=False, was_paused=False, cancelled=False, unpausable=False, check_interrupts=lambda *a: None, _log=print, media={'retries': int(way == 'full')})
         try:
             info = y.extract_info(url, download=False, process=False)
         except Exception as e:

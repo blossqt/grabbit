@@ -1,6 +1,7 @@
 """Checks which way a YouTube link is read (native_youtube.py), with no web: python3 check_youtube.py"""
 
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -56,13 +57,15 @@ check('no network: asked once', ['quick'], quick=DownloadError('Unable to downlo
 check('both refused: the full answer is told', ['quick', 'full'], quick=DownloadError('one'),
       full=DownloadError('This video is private'), fails=True)
 check('another site is left alone', ['full'], url='https://vimeo.com/76979871')
-signed_in = SimpleNamespace(cookies_file=__file__, cookies_browser='', user_agent='', proxy='')
+cookies = Path(tempfile.mkdtemp(prefix='grabbit-youtube-')) / 'cookies.txt'
+cookies.write_text('# Netscape HTTP Cookie File\n')
+signed_in = SimpleNamespace(cookies_file=str(cookies), cookies_browser='', user_agent='', proxy='')
 check('signed in: as yt-dlp does it', ['full'], using=signed_in)
 
 said = []
 for retries, expected in ((0, ['quick']), (1, ['full'])):
     ydl = media.make_ydl(settings, {}, said.append)
-    ydl.grabbit_job = SimpleNamespace(media={'retries': retries})
+    ydl.grabbit_job = SimpleNamespace(media={'retries': retries})      # what a MediaJob has
     asked.clear()
     ydl.extract_info(LINK, download=False, process=False)
     assert asked == expected, (retries, asked)
