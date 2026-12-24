@@ -1,6 +1,8 @@
 PySide6-Essentials==6.11.2
 pyinstaller==6.22.3
-yt-dlp[default,curl-cffi]==2026.8.19
+yt-dlp[default,curl-cffi]==2026.12.12
+# Pinned: with 0.17, player.vimeo.com answers yt-dlp with error 403.
+curl_cffi==0.16.3
 # gallery-dl is not listed here on purpose: it runs as a separate program
 # (tools\gallery-dl.exe, fetched by bootstrap.ps1) rather than being imported,
 # which keeps its GPL-2.0-only licence at arm's length from this code.
