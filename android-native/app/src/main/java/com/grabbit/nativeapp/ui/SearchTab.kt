@@ -85,7 +85,7 @@ fun SearchTab(shelf: Shelf, padding: PaddingValues, modifier: Modifier = Modifie
         val grid = rememberPaneGrid(maxWidth, constraints.maxWidth)
         val found = shelf.found
         val panel = LocalHanami.current.panel
-        LazyVerticalGrid(columns = grid, modifier = Modifier.fillMaxSize(), contentPadding = room) {
+        LazyVerticalGrid(grid, Modifier.fillMaxSize(), rememberGridState(), contentPadding = room) {
             item(key = "title", span = { GridItemSpan(maxLineSpan) }, contentType = "title") {
                 Text(
                     "Search",
