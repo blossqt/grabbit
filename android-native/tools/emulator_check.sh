@@ -117,7 +117,7 @@ if [ "${2:-}" = quick ]; then
   sleep 12; shot speed; tap 'Speed up now'; sleep 12; shot asked
   tap Update; sleep 25; shot updated; adb logcat -d | grep -E 'GrabbitPrepare|PackageInstallerSession' | tail -8
   state | tee now; grep -q speed-profile now || fail 'it is not compiled after asking'
-  for page in settings home; do scroll 'after speeding up' $page; done
+  for page in settings home home search; do scroll 'after speeding up' $page; done
   adb shell cmd package compile -m speed-profile -f $APP > /dev/null; state
   for page in settings home; do scroll 'compiled by hand' $page; done
   shot after

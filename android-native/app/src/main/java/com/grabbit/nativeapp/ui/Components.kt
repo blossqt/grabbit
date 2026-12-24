@@ -18,8 +18,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
@@ -149,14 +152,18 @@ fun glyphFor(kind: Kind) = when (kind) {
 fun Picture(face: CardFace, modifier: Modifier = Modifier, glyphSize: Dp = 28.dp) {
     Box(modifier.background(LocalHanami.current.soft), contentAlignment = Alignment.Center) {
         val failed = face.state == State.ERROR
-        Icon(
-            if (failed) Icons.Error else glyphFor(face.kind),
-            contentDescription = null,
-            Modifier.size(glyphSize),
-            tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        // Drawn over the glyph, which stays if the picture never comes.
-        if (face.thumbnail.isNotEmpty() && !failed) RemoteImage(face.thumbnail, Modifier.fillMaxSize())
+        val hasPicture = face.thumbnail.isNotEmpty() && !failed
+        var broken by remember(face.thumbnail) { mutableStateOf(false) }
+        // Not drawn behind a picture that is coming: in a grid that is a hidden drawing a cell.
+        if (!hasPicture || broken) {
+            Icon(
+                if (failed) Icons.Error else glyphFor(face.kind),
+                contentDescription = null,
+                Modifier.size(glyphSize),
+                tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (hasPicture) RemoteImage(face.thumbnail, Modifier.fillMaxSize(), onBroken = { broken = true })
     }
 }
 
@@ -189,6 +196,7 @@ fun RemoteImage(
     modifier: Modifier = Modifier,
     headers: Map<String, String> = emptyMap(),
     contentScale: ContentScale = ContentScale.Crop,
+    onBroken: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val request = remember(url, headers) {
@@ -200,5 +208,11 @@ fun RemoteImage(
             .httpHeaders(sent.build())
             .build()
     }
-    AsyncImage(model = request, contentDescription = null, modifier = modifier, contentScale = contentScale)
+    AsyncImage(
+        model = request,
+        contentDescription = null,
+        modifier = modifier,
+        onError = { onBroken() },
+        contentScale = contentScale,
+    )
 }

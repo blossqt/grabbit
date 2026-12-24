@@ -1,12 +1,15 @@
 package com.grabbit.nativeapp.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,18 +34,18 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,14 +53,18 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -75,7 +82,7 @@ import com.grabbit.nativeapp.engine.Download
 import com.grabbit.nativeapp.engine.Kind
 import com.grabbit.nativeapp.engine.Link
 import com.grabbit.nativeapp.engine.State as Doing
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 // The pane in the drawing: its margin on the page, the room inside it, the gap between pictures.
 private val PaneMargin = 12.dp
@@ -201,7 +208,7 @@ fun HomeTab(
     moving: () -> Boolean,
     onShowDownloading: () -> Unit,
     modifier: Modifier = Modifier,
-    state: LazyGridState = rememberLazyGridState(),
+    state: LazyGridState = rememberGridState(),
     notice: (@Composable () -> Unit)? = null,
 ) {
     val direction = LocalLayoutDirection.current
@@ -209,10 +216,10 @@ fun HomeTab(
     val empty by remember(shelf) {
         derivedStateOf { shelf.days.isEmpty() && shelf.unfinished.isEmpty() && shelf.now.link != Link.STARTING }
     }
-    val headerShown by remember(state) {
-        derivedStateOf { state.layoutInfo.visibleItemsInfo.any { it.index == 0 } }
+    // Still while the page scrolls: every bit of a frame's time is the scrolling's then.
+    val flowersMove = remember(moving, state) {
+        { moving() && state.firstVisibleItemIndex == 0 && !state.isScrollInProgress }
     }
-    val flowersMove = remember(moving, state) { { moving() && headerShown } }
 
     BoxWithConstraints(
         modifier.padding(
@@ -232,6 +239,13 @@ fun HomeTab(
             contentPadding = PaddingValues(top = top, bottom = padding.calculateBottomPadding() + 12.dp),
         ) {
             item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+                // Kept while it is out of sight. Making the flowers and every ring again on the way
+                // back up took several frames' time.
+                val pinnable = LocalPinnableContainer.current
+                DisposableEffect(pinnable) {
+                    val pin = pinnable?.pin()
+                    onDispose { pin?.release() }
+                }
                 Header(shelf, top, flowers, flowersMove, onShowDownloading)
             }
             if (notice != null) {
@@ -452,6 +466,49 @@ private fun StateWords(shelf: Shelf, id: String, color: Color, modifier: Modifie
     )
 }
 
+/** What a finger on a cell does: it goes in a little. */
+private object PressedIn : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = PressedInNode(interactionSource)
+    override fun equals(other: Any?) = other === this
+    override fun hashCode() = 1
+}
+
+private class PressedInNode(private val source: InteractionSource) : Modifier.Node(), DrawModifierNode {
+    private val pressed = Animatable(0f)
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            source.interactions.collect { interaction ->
+                val to = when (interaction) {
+                    is PressInteraction.Press -> 1f
+                    is PressInteraction.Release, is PressInteraction.Cancel -> 0f
+                    else -> return@collect
+                }
+                // A new one takes over from the one under way.
+                launch { pressed.animateTo(to) }
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val by = pressed.value
+        if (by == 0f) {
+            drawContent()
+            return
+        }
+        val cell = this
+        scale(1f - 0.04f * by) { cell.drawContent() }
+    }
+}
+
+/** Rows a little beyond the screen are made in the time left over between frames, and kept a while. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun rememberGridState(): LazyGridState {
+    val window = remember { LazyLayoutCacheWindow(ahead = 480.dp, behind = 320.dp) }
+    return rememberLazyGridState(cacheWindow = window)
+}
+
 /**
  * One download in a grid: its picture, name and size. One still on its way has a bar on the
  * picture and says how far it is. modifier is the room round it, which a tap does not reach.
@@ -462,25 +519,16 @@ internal fun DownloadCell(shelf: Shelf, id: String, modifier: Modifier = Modifie
     val selected by shelf.isSelected(id)
     val selecting = shelf.selecting
     val scheme = MaterialTheme.colorScheme
-    val interaction = remember { MutableInteractionSource() }
-    val pressed = interaction.collectIsPressedAsState()
-    val scale = remember { Animatable(1f) }
-    LaunchedEffect(Unit) {
-        snapshotFlow { pressed.value }.collectLatest { scale.animateTo(if (it) 0.96f else 1f) }
-    }
     Box(modifier) {
         if (face == null) return@Box
         Column(
             Modifier
                 .fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = scale.value
-                    scaleY = scale.value
-                }
-                // combinedClickable gives the long-press haptic itself.
+                // combinedClickable gives the long-press haptic itself. With no source of ours it
+                // makes nothing for presses until the first one: most cells only scroll by.
                 .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
+                    interactionSource = null,
+                    indication = PressedIn,
                     onLongClick = { shelf.hold(id) },
                     onClick = { shelf.tap(id) },
                 )
@@ -491,8 +539,7 @@ internal fun DownloadCell(shelf: Shelf, id: String, modifier: Modifier = Modifie
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .clip(MaterialTheme.shapes.medium)
-                    .indication(interaction, LocalIndication.current),
+                    .clip(MaterialTheme.shapes.medium),
             ) {
                 Picture(face, Modifier.fillMaxSize(), glyphSize = 30.dp)
                 if (selecting && !selected) {
