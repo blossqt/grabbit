@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [check_native.py, check_folder.py, check_details.py, check_relay.py ship pause app, check_relay.py web tls, check_relay.py ytdlp speed]
+        check: [check_native.py, check_folder.py, check_details.py, check_youtube.py, check_relay.py ship pause app, check_relay.py web tls, check_relay.py ytdlp speed]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

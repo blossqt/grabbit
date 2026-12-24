@@ -26,6 +26,7 @@ from grabbit.util import human_duration, human_size, site_name
 
 import native_details
 import native_folder
+import native_youtube
 from grabbit_mobile import host as host_mod
 from grabbit_mobile import wire
 from grabbit_mobile.background import RETRY
@@ -187,6 +188,7 @@ class Bridge:
 
 
 _loading = threading.Lock()
+_hurried = []       # grabbit.media, once native_youtube has had it
 
 
 def load_media():
@@ -195,6 +197,9 @@ def load_media():
     with _loading:
         import yt_dlp    # noqa: F401
         from grabbit import media
+        if media not in _hurried:
+            native_youtube.install(media)
+            _hurried.append(media)
         return media
 
 

@@ -85,7 +85,7 @@ def main() -> int:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         app, lib = lay_out()
-        for name in ('native_folder.py', 'native_details.py', 'relay.py'):
+        for name in ('native_folder.py', 'native_details.py', 'native_youtube.py', 'relay.py'):
             shutil.copy(HERE / name, app / name)
         print('download folder')
         check_folder(app, lib, f'http://127.0.0.1:{server.server_address[1]}')
