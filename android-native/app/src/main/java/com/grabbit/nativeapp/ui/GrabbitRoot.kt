@@ -33,6 +33,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -50,6 +51,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grabbit.nativeapp.engine.Engine
+import com.grabbit.nativeapp.engine.Updates
+import com.grabbit.nativeapp.engine.release
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
@@ -176,6 +179,10 @@ private fun Tabs(
     val snackbar = remember { SnackbarHostState() }
     Messages(shelf, snackbar, covered)
 
+    var updateDismissed by rememberSaveable { mutableStateOf(false) }
+    val update by Updates.state.collectAsState()
+    val newer = !updateDismissed && update.release != null
+
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val below = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val padding = PaddingValues(top = top, bottom = below + TabBarHeight + 16.dp)
@@ -202,9 +209,15 @@ private fun Tabs(
                         padding = padding,
                         moving = homeMoves,
                         onShowDownloading = { go(DOWNLOADING) },
-                        notice = if (phone.showFilesCard) {
-                            { FilesCard(phone.onFileAccess, phone.onFilesDismiss) }
-                        } else null,
+                        notice = when {
+                            phone.showFilesCard -> {
+                                { FilesCard(phone.onFileAccess, phone.onFilesDismiss) }
+                            }
+                            newer -> {
+                                { UpdateCard(onDismiss = { updateDismissed = true }) }
+                            }
+                            else -> null
+                        },
                     )
                     SEARCH -> SearchTab(shelf, padding)
                     DOWNLOADING -> DownloadingTab(shelf, padding, busyMoves)

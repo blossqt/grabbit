@@ -22,6 +22,7 @@ class OldGrabbitTest {
         val gone = listOf(
             "app/main.pyc", "app/private.version", "app/_python_bundle/modules/a.so",
             "app/.kivy/config.ini", ".kivy/config.ini", "tools/cacert.pem", "grabbit/tools/aria2c",
+            "grabbit/updates/Grabbit-1.5.87-arm64.apk",
         ).map { files.make(it) }
         val kept = listOf(
             "app/Download/film.mp4", "app/Download/album/song.mp3", "grabbit/tasks.json",

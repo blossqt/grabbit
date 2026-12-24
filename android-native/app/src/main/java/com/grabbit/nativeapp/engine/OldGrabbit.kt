@@ -4,10 +4,24 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.nio.file.Files
+import org.json.JSONObject
 
 /** Clears away what the older, Kivy Grabbit unpacked, once the stable build has replaced it. */
 internal object OldGrabbit {
     private var done = false
+
+    /** The theme chosen in the older app, which kept it with the downloader's settings. */
+    fun theme(context: Context): String? =
+        setting(context, "theme").takeIf { it == "dark" || it == "light" }
+
+    /** False when looking for updates was turned off there. */
+    fun wantsUpdates(context: Context): Boolean = setting(context, "check_for_updates") != "false"
+
+    private fun setting(context: Context, name: String): String = try {
+        JSONObject(File(context.filesDir, "grabbit/settings.json").readText()).optString(name)
+    } catch (e: Exception) {
+        ""      // none yet, or not readable: as if never chosen
+    }
 
     /** Once while the app lives: never on the main thread. */
     @Synchronized
@@ -36,7 +50,10 @@ internal fun clearOldGrabbit(files: File) {
     remove(File(files, ".kivy"))
     remove(File(files, "tools"))
     val data = File(files, "grabbit")
-    if (!isLink(data)) remove(File(data, "tools"))
+    if (!isLink(data)) {
+        remove(File(data, "tools"))
+        remove(File(data, "updates"))       // every APK it ever updated itself with
+    }
 }
 
 private fun isLink(file: File) = Files.isSymbolicLink(file.toPath())

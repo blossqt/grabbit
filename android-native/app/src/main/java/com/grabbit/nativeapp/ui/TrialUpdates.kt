@@ -1,10 +1,14 @@
 package com.grabbit.nativeapp.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -18,6 +22,7 @@ import com.grabbit.nativeapp.engine.Prepare
 import com.grabbit.nativeapp.engine.Release
 import com.grabbit.nativeapp.engine.UpdateState
 import com.grabbit.nativeapp.engine.Updates
+import com.grabbit.nativeapp.engine.release
 import kotlinx.coroutines.delay
 
 @Composable
@@ -95,6 +100,55 @@ internal fun TrialUpdates() {
                     } else install(release)
                 })
                 if (release != null) SoftButton("Get it from GitHub", { open(release.page) })
+            }
+        }
+    }
+}
+
+/** On the home page while there is a later version, until it is put off. */
+@Composable
+internal fun UpdateCard(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val now by Updates.state.collectAsState()
+    val release = now.release ?: return
+    var blocked by remember { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(MaterialTheme.shapes.large)
+            .background(LocalHanami.current.panel)
+            .padding(start = 16.dp, top = 14.dp, end = 8.dp, bottom = 4.dp),
+    ) {
+        GroupTitle("Version ${release.version} is out")
+        val about = when (val state = now) {
+            is UpdateState.Downloading -> "Downloading ${state.percent}%"
+            is UpdateState.Asking -> "Android asks before it updates, and Grabbit closes while it does."
+            is UpdateState.Failed -> state.message
+            else -> if (blocked) "Android would not open the page that allows installing." else ""
+        }
+        if (about.isNotEmpty()) {
+            Text(
+                about,
+                Modifier.padding(top = 4.dp, end = 8.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Row(Modifier.align(Alignment.End)) {
+            if (now is UpdateState.Downloading) {
+                TextButton(onClick = { Updates.cancel() }) { Text("Cancel") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Not now") }
+                TextButton(onClick = {
+                    blocked = false
+                    try {
+                        val ask = Prepare.permission(context)
+                        if (ask != null) context.startActivity(ask) else Updates.update(context, release)
+                    } catch (_: RuntimeException) {
+                        blocked = true
+                    }
+                }) { Text("Update") }
             }
         }
     }

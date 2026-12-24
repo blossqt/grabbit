@@ -128,6 +128,16 @@ internal sealed interface UpdateState {
     data class Failed(val message: String, val release: Release?) : UpdateState
 }
 
+/** The later version there is, whatever is being done about it. */
+internal val UpdateState.release: Release?
+    get() = when (val state = this) {
+        is UpdateState.Available -> state.release
+        is UpdateState.Downloading -> state.release
+        is UpdateState.Asking -> state.release
+        is UpdateState.Failed -> state.release
+        else -> null
+    }
+
 /** Looking for a later version, fetching it and handing it over. Outlives the Settings page. */
 internal object Updates {
     private const val LOG = "GrabbitUpdates"

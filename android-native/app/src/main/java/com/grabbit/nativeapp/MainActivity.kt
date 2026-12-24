@@ -24,6 +24,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.grabbit.nativeapp.engine.Engine
 import com.grabbit.nativeapp.engine.EngineRepository
+import com.grabbit.nativeapp.engine.OldGrabbit
+import com.grabbit.nativeapp.engine.Updates
 import com.grabbit.nativeapp.engine.allFilesAccessIntent
 import com.grabbit.nativeapp.engine.hasAllFilesAccess
 import com.grabbit.nativeapp.engine.linkIn
@@ -65,7 +67,8 @@ class MainActivity : ComponentActivity() {
         demo = BuildConfig.DEMO && intent.getBooleanExtra("demo", false)
         look = when {
             demo && intent.hasExtra("dark") -> if (intent.getBooleanExtra("dark", false)) "dark" else "light"
-            else -> prefs.getString(LOOK, null) ?: "system"
+            else -> prefs.getString(LOOK, null)
+                ?: (if (BuildConfig.STABLE) OldGrabbit.theme(this) else null) ?: "system"
         }
         drawEdgeToEdge(chosenDark())
         askForFastestScreen()
@@ -130,6 +133,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         tellEngine(visible = true)
+        if (!demo && (!BuildConfig.STABLE || OldGrabbit.wantsUpdates(this))) Updates.check(this, quiet = true)
     }
 
     override fun onResume() {
