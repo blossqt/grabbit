@@ -14,7 +14,7 @@ s = Settings()
 base = media.base_params
 media.base_params = lambda *a: {**base(*a), 'js_runtimes': {'quickjs': {'path': '/usr/local/bin/qjs'}}}
 print('runtimes', media.base_params(s).get('js_runtimes'))
-LINKS = ['dQw4w9WgXcQ', 'kJQP7kiw5Fk', '9bZkp7q19f0', '0e3GPea1Tyg', 'JGwWNGJdvx8', 'fJ9rUzIMcZQ', 'RgKAFK5djSk', 'XqZsoesa55w', 'njX2bu-_Vw4', 'OPf0YbXqDm0']
+LINKS = ['dQw4w9WgXcQ', 'dQw4w9WgXcQ']
 for v in LINKS:
     url = 'https://www.youtube.com/watch?v=' + v
     out = {}
@@ -41,9 +41,26 @@ for v in LINKS:
             import urllib.request
             t = time.monotonic(); n = 0
             try:
-                q = urllib.request.Request(f['url'], headers={**f['http_headers'], 'Range': 'bytes=0-20000000'})
+                q = urllib.request.Request(f['url'], headers={'User-Agent': 'Mozilla/5.0', 'Range': 'bytes=0-20000000'})
                 with urllib.request.urlopen(q, timeout=20) as r:
                     while time.monotonic() - t < 8 and (b := r.read(1 << 16)): n += len(b)
                 print('   fetched', fid, n, 'of', f.get('filesize'), 'in', round(time.monotonic() - t, 2))
             except Exception as e:
                 print('   fetch', fid, 'FAILED', e)
+
+# A whole download by the engine's own job, as the app makes it.
+import tempfile
+from grabbit.tasks import Task, KIND_MEDIA
+import subprocess
+for quality in ('1080', 'audio_mp3'):
+    folder = tempfile.mkdtemp()
+    task = Task(kind=KIND_MEDIA, source='https://www.youtube.com/watch?v=dQw4w9WgXcQ', save_dir=folder, media={'quality': quality, 'container': 'mp4'})
+    s.media_via_aria2 = False
+    began = time.monotonic(); seen = []
+    def emit(i, event, data):
+        if event != 'progress': seen.append((round(time.monotonic() - began, 1), event, str(data)[:200]))
+    job = media.MediaJob(task, s, {'emit': emit, 'aria2_add': None, 'aria2_status': None, 'aria2_control': None})
+    job.start(); job.join(150)
+    print(quality, *seen, sep='\n    ')
+    for f in os.listdir(folder):
+        print('   made', f, os.path.getsize(folder + '/' + f)); subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,height:format=duration', '-of', 'csv', folder + '/' + f])
