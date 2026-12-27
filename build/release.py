@@ -764,7 +764,9 @@ def main() -> int:
         leakcheck('--zip', archive)
         leakcheck('--zip', apk)
         say('signing the release')
-        files = [archive, write_checksum(archive), apk, write_checksum(apk),
+        from setup_payload import installer_for
+        archive = installer_for('Grabbit', REPO, version, archive)
+        files = [archive, apk, write_checksum(apk),
                  *sign_release(version, notes, archive, apk, secret, apk_version)]
 
     say('ready to publish')
