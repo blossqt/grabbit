@@ -200,7 +200,7 @@ class BlossomTest(unittest.TestCase):
         before = self.rows(flower)
         task = self.window.engine.store.get(view.model().index(2, 0).data(TASK_ID_ROLE))
         for change in (lambda: setattr(task, 'name', 'another name.zip'), lambda: setattr(task, 'state', State.ERROR),
-                       lambda: view.setCurrentIndex(view.model().index(3, 0)), lambda: view.header().resizeSection(1, 97),
+                       lambda: view.setCurrentIndex(view.model().index(3, 0)), lambda: view.header().resizeSection(2, 130),
                        lambda: view.verticalScrollBar().setValue(3)):
             change()
             run(20)

@@ -222,6 +222,58 @@ class Choices(unittest.TestCase):
         self.assertIn('Ratio', self.shown(header))
 
 
+class Figures(unittest.TestCase):
+    """A column of figures is wide enough for them, unless the person chose it narrower."""
+
+    VALUES = {COL_SIZE: ('1023.9 MiB',), COL_ADDED: ('Yesterday 23:59',)}
+
+    def make(self, width=1400, widths=None):
+        model = QStandardItemModel(0, len(HEADERS))
+        model.setHorizontalHeaderLabels(HEADERS)
+        view = QTreeView()
+        header = FittingHeader(view, 0, {**LEAST, 0: 180}, self.VALUES)
+        view.setHeader(header)
+        view.setModel(model)
+        header.setSectionHidden(COL_PATH, True)
+        header.set_widths({0: 320, 2: 100, 3: 150, **(widths or {})})
+        view.resize(width, 300)
+        view.show()
+        app.processEvents()
+        self.addCleanup(view.close)
+        return view, header
+
+    def fits(self, header):
+        for column in self.VALUES:
+            self.assertGreaterEqual(header.sectionSize(column), header._need(column))
+
+    def test_not_squeezed_below_them_and_the_name_keeps_room(self):
+        view, header = self.make(400)
+        self.fits(header)
+        self.assertEqual(header.sectionSize(0), 180)
+        self.assertGreater(header.length(), view.viewport().width(), 'sideways instead')
+
+    def test_a_width_the_person_chose_stays(self):
+        view, header = self.make()
+        header.resizeSection(COL_SIZE, 66)          # as the handle double-clicked
+        app.processEvents()
+        self.assertEqual(header.sectionSize(COL_SIZE), 66)
+        state = header.remembered()
+        _, other = self.make()
+        other.restore(state)
+        self.assertEqual(other.sectionSize(COL_SIZE), 66)
+        self.assertEqual(other.sectionSize(COL_ADDED), other._need(COL_ADDED))
+
+    def test_the_old_usual_widths_are_not_taken_for_a_choice(self):
+        _, old = self.make()
+        old.resizeSection(COL_ADDED, 120)
+        old.resizeSection(COL_SIZE, 70)             # this one the person's
+        app.processEvents()
+        _, header = self.make()
+        header.restore(old.saveState())             # as saved before widths of choice were noted
+        self.assertEqual(header.sectionSize(COL_SIZE), 70)
+        self.assertEqual(header.sectionSize(COL_ADDED), header._need(COL_ADDED))
+
+
 class EmptyPlace(unittest.TestCase):
     def make(self, height):
         room = QWidget()                # as the apps use it: a child, placed by its parent

@@ -31,13 +31,18 @@ from .suitebar import BUTTON, LOGO, BarButton, TopBar
 from .suitebloom import Blossom
 from .suitetoast import Question, ToastStack, ask, tell
 from .torrent_dialog import TorrentFilesDialog
-from .transfer_model import (COL_NAME, COL_PROGRESS, ProgressDelegate, TASK_ID_ROLE,
-                             TransferFilter, TransferModel)
+from .transfer_model import (COL_ADDED, COL_DOWN, COL_ETA, COL_NAME, COL_PROGRESS, COL_RATIO, COL_SIZE, COL_UP,
+                             ProgressDelegate, TASK_ID_ROLE, TransferFilter, TransferModel)
 from .transfer_view import TransferView
 
 log = logging.getLogger(__name__)
 
-COLUMN_LEAST = {COL_NAME: 96, 1: 82, 2: 84, 3: 96, 4: 56, 5: 86, 6: 86, 7: 52, 8: 44, 9: 116}     # px each column's contents read in
+COLUMN_LEAST = {COL_NAME: 180, 1: 62, 2: 84, 3: 96, 4: 56, 5: 68, 6: 68, 7: 52, 8: 44, 9: 104}     # px each column's contents read in
+# The longest each column of figures ordinarily says: it is made wide enough for them.
+_SPEEDS = ('1023.9 KiB/s', '1023.9 MiB/s')
+COLUMN_VALUES = {COL_SIZE: ('1023.9 MiB', '1023.9 GiB'), COL_DOWN: _SPEEDS, COL_UP: _SPEEDS,
+                 COL_ETA: ('23h 59m', '59m 59s', '99d 23h'), COL_RATIO: ('99.99',),
+                 COL_ADDED: ('Yesterday 23:59', 'Today 23:59', '30 May 2023', '30 Mar 2023')}
 
 STATUS_FILTERS = [
     ('all', 'All', 'queue'),
@@ -187,6 +192,10 @@ class MainWindow(QMainWindow):
         self.signing_out = False            # Windows is ending the session (session_ending)
         self._idle_since = None
         self._details_height = None         # as last dragged; None: not yet
+        self._mouse_down = False            # on the list: what it chooses waits for the button to be up
+        self._press = None                  # where, until that press turns into a drag or a double-click
+        self._details_timer = QTimer(self, singleShot=True)     # ...and for no second click to follow
+        self._details_timer.timeout.connect(self._open_details)
         self._torrents = None               # whether the list holds any, as the columns were last told
         self._quit_timer = QTimer(self)     # closed with downloads under way: waiting for them
         self._quit_timer.setInterval(500)
@@ -290,6 +299,7 @@ class MainWindow(QMainWindow):
         self.action_back.setEnabled(False)
         # What acts on the list, or opens Settings: off while Settings is up (open_settings). So is
         # looking for updates, as one restarts Grabbit, and what was changed there would be lost.
+        self._list_keys = (remove_files, self.action_select_all)
         self._list_actions = [remove_files, self.action_select_all, self.action_find, self.action_graph,
                               self.action_settings, self.action_check_updates]
         self._shortcuts = [
@@ -453,7 +463,7 @@ class MainWindow(QMainWindow):
 
         self.view = TransferView(self.engine.store)
         self.view.flower = self.blossom
-        header = FittingHeader(self.view, COL_NAME, COLUMN_LEAST)
+        header = FittingHeader(self.view, COL_NAME, COLUMN_LEAST, COLUMN_VALUES)
         self.view.setHeader(header)
         self.view.setModel(self.proxy)
         self.view.setRootIsDecorated(False)
@@ -465,17 +475,22 @@ class MainWindow(QMainWindow):
         self.view.customContextMenuRequested.connect(self._show_context_menu)
         self.view.doubleClicked.connect(self._on_double_click)
         self.view.setItemDelegateForColumn(COL_PROGRESS, ProgressDelegate(self))
+        # These keys are the list's alone: in the details' log or files they are that box's.
+        for action in (self.action_remove, *self._list_keys):
+            self.removeAction(action)
+            action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+            self.view.addAction(action)
         header.setSectionsMovable(True)
         header.setContextMenuPolicy(Qt.CustomContextMenu)
         header.customContextMenuRequested.connect(self._show_header_menu)
         header.setSectionHidden(10, True)               # save path: on demand
         self.view.sortByColumn(9, Qt.DescendingOrder)
-        header.set_widths({COL_NAME: 320, 1: 80, 2: 100, 3: 150, 4: 95, 5: 95,
-                           6: 85, 7: 70, 8: 55, 9: 120, 10: 200})
+        header.set_widths({COL_NAME: 320, 2: 100, 3: 150, 4: 95, 10: 200})     # the figures' are measured
         right_layout.addWidget(self.view, 1)
         # Nothing in the list: what to do, over the empty table - rather than a blank one.
         self.empty_label = suitesettings.Empty('download', '', '', self.view.viewport())
         self.view.viewport().installEventFilter(self)
+        self.view.installEventFilter(self)      # its keys
         for signal in (self.proxy.rowsInserted, self.proxy.rowsRemoved, self.proxy.modelReset,
                        self.proxy.layoutChanged):
             signal.connect(self._update_empty)
@@ -659,7 +674,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._drain_magnets)
 
     def _drain_magnets(self):
-        while self._pending_magnets and self._asking is None:     # one window at a time
+        while self._pending_magnets and self._asking is None and not self._closing:     # one window at a time
             task_id = self._pending_magnets.pop(0)
             task = self.engine.store.get(task_id)
             if not task or not task.torrent_file or not os.path.exists(task.torrent_file):
@@ -749,8 +764,8 @@ class MainWindow(QMainWindow):
         if self._closing or self._asking is not None:
             return
         if self._pending_magnets:
-            self._drain_magnets()
-        elif self._waiting_adds:
+            self._drain_magnets()           # which may find them all gone, and open nothing
+        if not self._closing and self._asking is None and self._waiting_adds:
             self._add_window(**self._waiting_adds.pop(0))
 
     def _run_requests(self, requests, save_dir: str, start: bool):
@@ -1147,6 +1162,11 @@ class MainWindow(QMainWindow):
     def eventFilter(self, watched, event):
         if watched is self.view.viewport() and event.type() == QEvent.Resize:
             self.empty_label.setGeometry(self.view.viewport().rect())
+        if watched is self.view.viewport():
+            self._watch_mouse(event)
+        elif event.type() == QEvent.KeyPress and watched is self.view:
+            self._mouse_down = False        # a release we never saw: the keys choose now
+            self._details_timer.stop()
         return super().eventFilter(watched, event)
 
     def _show_details(self, on: bool):
@@ -1167,6 +1187,44 @@ class MainWindow(QMainWindow):
         if total > height:
             self.vertical_splitter.setSizes([max(0, total - graph - height), graph, height])
 
+    def _watch_mouse(self, event) -> None:
+        """Opening the details shrinks the list. Done under a held button, or between the two clicks of a
+        double-click, the rows would move from under the pointer: what the mouse chooses waits."""
+        kind = event.type()
+        if kind == QEvent.MouseButtonPress:
+            self._details_timer.stop()
+            self._mouse_down, self._press = True, event.position().toPoint()
+        elif kind == QEvent.MouseButtonDblClick:
+            self._mouse_down, self._press = True, None
+        elif kind == QEvent.MouseMove and self._mouse_down and self._press is not None:
+            if (event.position().toPoint() - self._press).manhattanLength() >= QApplication.startDragDistance():
+                self._press = None
+        elif kind == QEvent.MouseButtonRelease:
+            QTimer.singleShot(0, self._mouse_over)     # once the list has done what the release does
+
+    def _mouse_over(self) -> None:
+        if QApplication.mouseButtons() != Qt.NoButton:
+            return                          # pressed again already
+        self._mouse_down = False
+        if not self._selected_ids():
+            self._show_details(False)
+        elif self._press is not None and self.details.isHidden():
+            self._details_timer.start(QApplication.doubleClickInterval())
+
+    def _open_details(self) -> None:
+        """Show them, and keep the row the person is on in what is left of the list."""
+        self._details_timer.stop()
+        if not self._selected_ids() or not self.details.isHidden():
+            return
+        self._show_details(True)
+        QApplication.sendPostedEvents(None, QEvent.LayoutRequest)       # the list has its new height
+        index = self.view.currentIndex()
+        if index.isValid():
+            across = self.view.horizontalScrollBar()
+            at = across.value()
+            self.view.scrollTo(index)
+            across.setValue(at)
+
     def _details_dragged(self, *_):
         if not self.details.isHidden():
             self._details_height = self.vertical_splitter.sizes()[2]
@@ -1181,7 +1239,15 @@ class MainWindow(QMainWindow):
     def _on_selection_changed(self):
         ids = self._selected_ids()
         self.details.set_task(ids[0] if ids else '')
-        self._show_details(bool(ids))
+        if self._mouse_down and QApplication.mouseButtons() != Qt.NoButton:
+            if not ids:
+                self._details_timer.stop()      # and hidden once the button is up (_mouse_over)
+        elif not ids:
+            self._details_timer.stop()
+            if not self._mouse_down:
+                self._show_details(False)
+        elif not self._mouse_down:
+            self._open_details()
         self.graph.select(ids[:1] or None)
         self._update_actions()
 
@@ -1233,6 +1299,8 @@ class MainWindow(QMainWindow):
         menu.addAction(self.action_remove)
         menu.addAction('Remove and delete files…', lambda: self.remove_selected(True))
         menu.exec(self.view.viewport().mapToGlobal(position))
+        if self._mouse_down:
+            self._mouse_over()              # the menu took the release
 
     def _show_header_menu(self, position: QPoint):
         from .transfer_model import HEADERS
@@ -1323,6 +1391,8 @@ class MainWindow(QMainWindow):
         if self._status_visible:
             self._refresh_status()
             self.view.new_day()             # "Today" in the list is yesterday after midnight
+            if not self.details.isHidden():
+                self.details.new_day()
         if self.settings.show_graph:
             self.graph.push_tasks(self.engine.store)
 
@@ -1338,7 +1408,8 @@ class MainWindow(QMainWindow):
         running = sum(counts.get(state, 0) for state in RUNNING_STATES)
         _say(self.count_label, f'  {_downloads(total)}, {running} active  ')
         _say(self.engine_label, '' if self.engine.running else '  engine stopped  ')
-        self.engine_label.setVisible(not self.engine.running)
+        # (not over a message: the bar hides it for one, and showing it again would draw it on top)
+        self.engine_label.setVisible(not self.engine.running and not self.statusBar().currentMessage())
         for row in range(self.sidebar.count()):
             item = self.sidebar.item(row)
             data = item.data(Qt.UserRole)

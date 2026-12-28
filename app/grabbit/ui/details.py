@@ -1,16 +1,23 @@
 """Bottom panel: everything about the selected download."""
 
+import html
 import os
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QFontMetricsF, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QStackedWidget, QTabWidget,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..tasks import KIND_MEDIA, State
 from ..torrentmeta import peer_client
-from ..util import human_size, human_speed, human_time
+from ..util import human_eta, human_size, human_speed
 from . import suitesettings, theme, thumbs
+from .transfer_model import plain_date
+
+
+def _count(number: int, what: str) -> str:
+    return f'{number} {what}' if number == 1 else f'{number} {what}s'
+
 
 class _DetailValue(QLineEdit):
     """Keep long paths and URLs selectable without resizing the details pane."""
@@ -20,12 +27,27 @@ class _DetailValue(QLineEdit):
         self.setReadOnly(True)
         self.setFrame(False)
         self.setObjectName('DetailValue')
+        self.setTextMargins(-2, 0, -2, 0)       # Qt's own two pixels, so it starts where the labels do
         self.setText('—')
 
     def setText(self, text):
         if self.text() != text:
             super().setText(text)
             self.setCursorPosition(0)
+            self.setToolTip('' if text == '—' else html.escape(text) if '<' in text else text)
+
+    def shortened(self) -> str:
+        """What is drawn while nobody is in the box: cut in the middle, so both ends say which it is."""
+        return QFontMetricsF(self.font()).elidedText(self.text(), Qt.ElideMiddle, self.width())
+
+    def paintEvent(self, event):
+        # In the box (to select or scroll), or with room for all of it: as any line edit.
+        if self.hasFocus() or self.hasSelectedText() or self.shortened() == self.text():
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(QPalette.Text))
+        painter.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, self.shortened())
 
 
 class DetailsPanel(QTabWidget):
@@ -152,20 +174,17 @@ class DetailsPanel(QTabWidget):
         if task.up_speed:
             speed = f'{speed or "0 B/s"}  ↑ {human_speed(task.up_speed)}'
         self._fields['Speed'].setText(speed or '—')
-        from ..util import human_eta
         self._fields['Time left'].setText(human_eta(task.eta) if task.eta else '—')
         self._fields['Save path'].setText(task.file_path or task.save_dir)
         self._fields['Source'].setText(task.source)
-        self._fields['Added'].setText(human_time(task.added_at))
-        self._fields['Completed'].setText(human_time(task.completed_at) or '—')
+        self._show_dates(task)
         if task.is_torrent:
             self._fields['Uploaded / ratio'].setText(f'{human_size(task.uploaded)}  ({task.ratio:.2f})')
-            self._fields['Peers'].setText(f'{task.seeds} seed(s), '
-                                          f'{max(0, task.connections - task.seeds)} peer(s)')
+            self._fields['Peers'].setText(f'{_count(task.seeds, "seed")}, '
+                                          f'{_count(max(0, task.connections - task.seeds), "peer")}')
         else:
             self._fields['Uploaded / ratio'].setText('—')
-            self._fields['Peers'].setText(f'{task.connections} connection(s)'
-                                          if task.connections else '—')
+            self._fields['Peers'].setText(_count(task.connections, 'connection') if task.connections else '—')
 
         if task.thumbnail:
             self._thumb_url = task.thumbnail
@@ -180,6 +199,17 @@ class DetailsPanel(QTabWidget):
             self._refresh_trackers(task)
         elif tab == 'Log':
             self._refresh_log(task)
+
+    def _show_dates(self, task) -> None:
+        """In the list's own words."""
+        self._fields['Added'].setText(plain_date(task.added_at) or '—')
+        self._fields['Completed'].setText(plain_date(task.completed_at) or '—')
+
+    def new_day(self) -> None:
+        """"Today" is "Yesterday" after midnight. Nothing is painted unless the words change."""
+        task = self.engine.store.get(self.task_id) if self.task_id else None
+        if task is not None:
+            self._show_dates(task)
 
     def _thumb_box(self) -> tuple:
         return thumbs.box(192, 108, thumbs.FIT, self.devicePixelRatioF())
