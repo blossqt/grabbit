@@ -1,37 +1,37 @@
 """Grabbit's settings, laid out as every suite app's are (suitesettings.py)."""
 
 import os
+from dataclasses import asdict
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox)
+                               QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
+                               QSpinBox)
 
-from .. import APP_NAME, APP_VERSION, associations, media
+from .. import APP_NAME, APP_VERSION, associations
 from ..paths import data_dir, find_tool
 from ..settings import COOKIE_BROWSERS, VIDEO_QUALITIES
 from . import icons, suitesettings, theme
-from .suitebloom import Blossom
 from .suitesettings import form, label, note, section, switch
-
-# Where a refused download is told to look, as this window names it. Set here rather than in
-# media.py, which the phone app shares (and clears this in).
-media.REFUSED_HINT = 'Sign in through Settings › Videos and photos › "Use cookies from". Firefox works best.'
 
 
 class SettingsDialog(QDialog):
+    """A page of the main window (MainWindow.open_settings), not a window of its own."""
+
     PAGES = [('download', 'Downloads'), ('magnet', 'BitTorrent'), ('video', 'Videos and photos'),
              ('gear', 'General'), ('wrench', 'Advanced')]
 
     def __init__(self, settings, parent=None):
         super().__init__(parent)
-        theme.frost(self)
-        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.92, 0.65))
+        self.setWindowFlags(Qt.Widget)          # a QDialog would be a window over its parent
         self.settings = settings
+        self._opened = asdict(settings)         # as it was when opened: see _save
         self.restart_needed = False
-        self.setWindowTitle('Grabbit settings')
-        self.resize(860, 640)
         frame = suitesettings.SettingsFrame(self, icons.render_app_icon(28))
-        frame.pages.currentChanged.connect(self.blossom.turned)
+        self.nav, self.pages = frame.nav, frame.pages
+        self.setMinimumSize(0, 0)               # the main window sets its own size; the pages scroll
+        # The main window's background is under it already: the card colour over that tinted it twice.
+        theme.restyle(self, lambda: suitesettings.style() + 'QWidget#settings { background: transparent; }')
         pages = iter(self.PAGES)
 
         # ---------------------------------------------------------- downloads
@@ -326,6 +326,8 @@ class SettingsDialog(QDialog):
 
         for box in self.findChildren(QAbstractSpinBox):
             box.setMinimumWidth(140)                # one width down a section, as a column
+        for area in self.findChildren(QScrollArea):     # in a narrow main window, scrolled to rather than cut off
+            area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setProperty('role', 'primary')
@@ -336,6 +338,13 @@ class SettingsDialog(QDialog):
         bottom.addStretch(1)
         bottom.addWidget(buttons)
         frame.footer(bottom)
+
+    def keyPressEvent(self, event):
+        # Enter is OK, as in a window: Qt forgets a dialog's default button once it is a page.
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers() & ~Qt.KeypadModifier:
+            self.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        else:
+            super().keyPressEvent(event)
 
     def _browse_dir(self):
         folder = QFileDialog.getExistingDirectory(self, 'Save downloads to', self.download_dir.text())
@@ -359,6 +368,7 @@ class SettingsDialog(QDialog):
                         s.require_encryption, s.seed_after_download, s.seed_ratio,
                         s.seed_time_minutes, s.max_peers, s.extra_trackers, s.proxy,
                         s.user_agent, s.aria2_extra_options, s.ipv6_mode)
+        meanwhile = asdict(s)
 
         s.download_dir = self.download_dir.text().strip() or s.download_dir
         s.max_active_downloads = self.max_active.value()
@@ -411,6 +421,12 @@ class SettingsDialog(QDialog):
         s.user_agent = self.user_agent.text().strip()
         s.ipv6_mode = self.ipv6.currentData()
         s.aria2_extra_options = self.extra_options.toPlainText()
+
+        # The window stays usable while this page is up (the status bar's speed limit, say): what
+        # was not changed here keeps what it was changed to there.
+        for key, was in self._opened.items():
+            if getattr(s, key) == was:
+                setattr(s, key, meanwhile[key])
 
         new_keys = (s.bt_port, s.enable_dht, s.enable_pex, s.enable_lpd,
                     s.require_encryption, s.seed_after_download, s.seed_ratio,

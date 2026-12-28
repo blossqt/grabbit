@@ -25,7 +25,6 @@ paths.set_data_dir(str(WORK))
 from grabbit.settings import Settings  # noqa: E402
 from grabbit.tasks import State, Task, TaskStore  # noqa: E402
 from grabbit.ui import main_window, suitebloom, suitetheme, theme  # noqa: E402
-from grabbit.ui.settings_dialog import SettingsDialog  # noqa: E402
 from grabbit.ui.transfer_model import COL_PROGRESS, TASK_ID_ROLE, ProgressDelegate  # noqa: E402
 
 theme.install(app)
@@ -237,34 +236,47 @@ class BlossomTest(unittest.TestCase):
             self.assertEqual(inks[-1], role.color().name())
 
 
+def settings_page(test):
+    """Settings, open in a main window as it is used."""
+    for owner, name, stand_in in ((suitebloom, 'on_battery', lambda: False),
+                                  (suitebloom, 'in_front', lambda window: True),
+                                  (suitetheme, 'motion_on', lambda: True),
+                                  (main_window, 'SuiteTray', _Tray),
+                                  (main_window.MainWindow, 'check_for_updates', lambda *a: None)):
+        test.addCleanup(setattr, owner, name, getattr(owner, name))
+        setattr(owner, name, stand_in)
+    settings = Settings(download_dir=str(WORK), check_for_updates=False, watch_clipboard=False)
+    window = main_window.MainWindow(_Engine(0), settings)
+    window.isActiveWindow = lambda: True
+    test.addCleanup(window.deleteLater)
+    test.addCleanup(window.hide)
+    window.resize(1180, 720)
+    window.show()
+    window.open_settings()
+    run(150)
+    return window, window.settings_page
+
+
 class SettingsTest(unittest.TestCase):
     def test_settings_has_the_flower_in_place_of_the_photo(self):
-        for window in (SettingsDialog(Settings(download_dir=str(WORK))),):
-            with self.subTest(type(window).__name__):
-                self.addCleanup(window.deleteLater)
-                self.addCleanup(window.hide)
-                window.show()
-                QApplication.processEvents()
-                bed = window.blossom._bed
-                self.assertIs([w for w in window.children() if isinstance(w, QWidget)][0], bed)
-                self.assertEqual(bed.geometry(), window.blossom.rect())
-                window.blossom._find_words()
-                self.assertTrue(window.blossom._words, 'dimmed under its words')
+        window, page = settings_page(self)
+        bed = window.blossom._bed
+        self.assertIs([w for w in window.children() if isinstance(w, QWidget)][0], bed)
+        self.assertEqual(bed.geometry(), window.blossom.rect())
+        self.assertFalse(page.autoFillBackground(), 'the flower shows through')
+        window.blossom._find_words()
+        self.assertTrue(any(words.intersects(QRect(page.mapTo(window, QPoint(0, 0)), page.size()))
+                            for words in window.blossom._words), 'dimmed under its words')
         self.assertEqual(list(Path(theme.__file__).parent.glob('*.jpg')), [])
 
 
 class LabelTests(unittest.TestCase):
     def test_settings_does_not_repaint_itself_without_end(self):
         """The list of components can be selected, which had its page painting all the time."""
-        from grabbit.ui.settings_dialog import SettingsDialog
-        dialog = SettingsDialog(Settings(download_dir=str(WORK)))
-        self.addCleanup(dialog.deleteLater)
-        self.addCleanup(dialog.hide)
-        dialog.show()
-        label = next(x for x in dialog.findChildren(suitetheme.Label)
+        window, page = settings_page(self)
+        label = next(x for x in page.findChildren(suitetheme.Label)
                      if x.textInteractionFlags() & Qt.TextSelectableByMouse)
-        pages = next(x for x in dialog.findChildren(suitetheme.Pages) if x.isAncestorOf(label))
-        pages.setCurrentIndex(pages.count() - 1)
+        page.pages.setCurrentIndex(page.pages.count() - 1)
         run(900)
         paints = []
 
