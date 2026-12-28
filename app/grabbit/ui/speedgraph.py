@@ -152,16 +152,11 @@ class SpeedGraph(QWidget):
         count = len(values)
         if count < 2 or plot.width() <= 0:
             return
+        left, bottom, height = plot.left(), plot.bottom(), plot.height()
         step = plot.width() / (count - 1)
-
-        def point(index, value):
-            y = plot.bottom() - plot.height() * min(1.0, value / scale)
-            return QPointF(plot.left() + index * step, y)
-
-        path = QPainterPath(point(0, values[0]))
+        path = QPainterPath()
         for index, value in enumerate(values):
-            if index:
-                path.lineTo(point(index, value))
+            (path.lineTo if index else path.moveTo)(left + index * step, bottom - height * min(1.0, value / scale))
 
         if fill:
             shaded = QPainterPath(path)

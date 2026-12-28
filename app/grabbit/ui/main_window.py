@@ -98,12 +98,12 @@ class MainWindow(QMainWindow):
         self._build_status_bar()
         self._build_tray()
         self._connect_engine()
-        self._restore_layout()
 
+        self._status_visible = False
         self._ui_timer = QTimer(self)
         self._ui_timer.setInterval(1000)
         self._ui_timer.timeout.connect(self._tick)
-        self._ui_timer.start()
+        self._restore_layout()
 
         # Updates: as soon as the window is up, then twice a day.
         self._update_answer = None          # the last check that found one
@@ -430,7 +430,7 @@ class MainWindow(QMainWindow):
 
     def _on_tasks_updated(self, task_ids):
         self.model.update_tasks(task_ids)
-        if self.details.task_id in task_ids:
+        if self._status_visible and self.details.task_id in task_ids:
             self.details.refresh()
         self._update_actions()
 
@@ -630,6 +630,7 @@ class MainWindow(QMainWindow):
     def show_about(self):
         aria2 = self.engine.aria2_version() or 'not running'
         try:
+            import yt_dlp                     # noqa: F401 - the package first, as in analyze.py
             from yt_dlp.version import __version__ as ytdlp_version
         except Exception:
             ytdlp_version = 'unavailable'
@@ -950,10 +951,12 @@ class MainWindow(QMainWindow):
     def show_graph(self, visible: bool):
         """Turn the speed graph on or off, keeping the sidebar and menu honest."""
         visible = bool(visible)
+        if self.action_graph.isChecked() != visible:
+            self.action_graph.setChecked(visible)  # toggled calls us, including on layout restore
+            return
+        was_hidden = self.graph.isHidden()
         self.graph.setVisible(visible)
         self.graph_item.setCheckState(Qt.Checked if visible else Qt.Unchecked)
-        if self.action_graph.isChecked() != visible:
-            self.action_graph.setChecked(visible)
         self.settings.show_graph = visible
 
         if visible:
@@ -968,7 +971,11 @@ class MainWindow(QMainWindow):
                 self.vertical_splitter.setSizes(
                     [max(120, total - graph - details), graph, details])
             self.graph.select(self._selected_ids()[:1] or None)
-            self.graph.push_tasks(self.engine.store)
+            if was_hidden:
+                self.graph.push_tasks(self.engine.store)
+                self._ui_timer.start()         # one second from the initial sample
+        elif not self._status_visible:
+            self._ui_timer.stop()
 
     def _on_filter_changed(self, current, previous):
         if current is None:
@@ -982,11 +989,35 @@ class MainWindow(QMainWindow):
         else:
             self.proxy.set_kind(key)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._status_visible = True
+        self._refresh_status()
+        if not self._ui_timer.isActive():
+            self._ui_timer.start()
+
+    def hideEvent(self, event):
+        self._status_visible = False
+        if not self.settings.show_graph:
+            self._ui_timer.stop()
+        super().hideEvent(event)
+
     def _tick(self):
-        """Refresh derived UI once a second."""
+        # The graph keeps a per-download history even in the tray. Engine
+        # polls slow down while idle, so they cannot supply its one-second clock.
+        if self._status_visible:
+            self._refresh_status()
+        if self.settings.show_graph:
+            self.graph.push_tasks(self.engine.store)
+
+    def _refresh_status(self):
+        """Refresh derived UI when shown and once a second while visible."""
         counts = {}
+        active = 0
         for task in self.engine.store:
             counts[task.state] = counts.get(task.state, 0) + 1
+            if task.down_speed or task.up_speed:
+                active += 1
         total = len(self.engine.store)
         running = sum(counts.get(state, 0) for state in RUNNING_STATES)
         self.count_label.setText(f'  {total} download(s), {running} active  ')
@@ -1016,13 +1047,10 @@ class MainWindow(QMainWindow):
             elif key == 'error':
                 count = counts.get(State.ERROR, 0)
             elif key == 'active':
-                count = sum(1 for t in self.engine.store if t.down_speed or t.up_speed)
+                count = active
             else:
-                count = sum(1 for t in self.engine.store if not (t.down_speed or t.up_speed))
-            label = dict((k, l) for k, l, _ in STATUS_FILTERS)[key]
+                count = total - active
             item.setData(suitesettings.COUNT, count or None)
-        if self.graph.isVisible():
-            self.graph.push_tasks(self.engine.store)
         if self.details.task_id:
             self.details.refresh()
 
