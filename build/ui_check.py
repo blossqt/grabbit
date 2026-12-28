@@ -13,6 +13,8 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'app'))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# The installed Hanami must never own this test window's update prompts.
+os.environ['HANAMI_PIPE'] = f'grabbit-ui-check-{os.getpid()}'
 
 from grabbit import paths as _paths                # noqa: E402
 
@@ -369,7 +371,12 @@ def main():
         asked.append(title)
         return buttons.index('Later')
 
+    from unittest import mock
     main_window._choose_or_leave = answer_later
+    with mock.patch.object(type(window.tray), 'in_suite', new_callable=mock.PropertyMock, return_value=True):
+        window._on_update_checked(newer, False)
+        report('Hanami owns automatic prompts while connected', not asked and window.update_banner.isVisibleTo(window))
+    report('the standalone test is isolated from the running suite', not window.tray.in_suite)
     window._on_update_checked(newer, False)
     report('a check that finds one asks before updating', asked and '9.0.0' in asked[0],
            asked[0] if asked else 'never asked')
@@ -425,7 +432,6 @@ def main():
     # Watch, with no mpv or VLC: a Store app - Windows 11's Media Player -
     # cannot reach the stream server, so a stream goes to the desktop Windows
     # Media Player instead; a file still opens in whatever opens its kind.
-    from unittest import mock
     from grabbit import player
     stream, file = 'http://127.0.0.1:1/token/clip.mp4', r'C:\clips\clip.mp4'
     with mock.patch.object(player, 'find_player', return_value=None), \
