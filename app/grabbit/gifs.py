@@ -178,6 +178,7 @@ class GifJob(threading.Thread):
         self.cancelled = False
         self.paused = False
         self.stopping = False       # as MediaJob's
+        self.converting = False
         self._last = 0.0
 
     def pause(self):
@@ -222,10 +223,14 @@ class GifJob(threading.Thread):
             data = fetch(self.url, self.media.get('headers'), self._fetched, self._check)
             self._check()
             self._emit(self.task_id, 'state', {'state': 'processing', 'note': 'Saving frames'})
-            made = save_frames(data, self.save_dir, self.media.get('title') or 'gif',
-                               self.media.get('gif', ALL), self.media.get('frame_format', 'png'),
-                               progress=self._saved, check=self._check_removed,
-                               started=lambda path: self._emit(self.task_id, 'file', {'path': path}))
+            self.converting = True             # a pause lets the saving finish
+            try:
+                made = save_frames(data, self.save_dir, self.media.get('title') or 'gif',
+                                   self.media.get('gif', ALL), self.media.get('frame_format', 'png'),
+                                   progress=self._saved, check=self._check_removed,
+                                   started=lambda path: self._emit(self.task_id, 'file', {'path': path}))
+            finally:
+                self.converting = False
             if os.path.isdir(made):
                 size = sum(entry.stat().st_size for entry in os.scandir(made) if entry.is_file())
             else:

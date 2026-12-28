@@ -4,6 +4,7 @@ import contextlib
 import logging
 import os
 import threading
+import time
 
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
@@ -23,7 +24,7 @@ from . import icons, suitesettings, theme
 from .add_dialog import AddDialog
 from .columns import FittingHeader
 from .details import DetailsPanel
-from .settings_dialog import SettingsDialog
+from .settings_dialog import SettingsDialog, restart_values
 from .speedgraph import SpeedGraph
 from .suitebloom import Blossom
 from .torrent_dialog import TorrentFilesDialog
@@ -53,6 +54,16 @@ KIND_FILTERS = [
     ('image', 'Photos', 'image'),
     ('file', 'Files', 'file'),
 ]
+
+
+# What closing the window waits for, when Grabbit isn't to stay in the tray. Seeding, paused and
+# failed ones have nothing left to fetch.
+UNDER_WAY = {State.QUEUED, State.METADATA, State.EXTRACTING, State.DOWNLOADING, State.PROCESSING,
+             State.CHECKING}
+IDLE_BEFORE_QUIT = 2.0      # s with nothing under way: one can end a moment before the next starts
+# Settings the running engine takes as they are changed (Engine.apply_settings).
+LIVE_ENGINE_KEYS = {'download_dir', 'max_active_downloads', 'max_media_jobs', 'connections_per_server',
+                    'min_split_size_mb', 'download_limit_kib', 'upload_limit_kib'}
 
 
 @contextlib.contextmanager
@@ -88,6 +99,14 @@ class MainWindow(QMainWindow):
         self._clipboard_seen = ''
         self._pending_magnets: list = []
         self.settings_page = None           # Settings, while it is up in place of the list
+        self._engine_settings = restart_values(settings)    # what the engine starts with
+        self.background = False             # started in the background (app.py): closing goes back there
+        self._closing = False               # quitting for good
+        self.signing_out = False            # Windows is ending the session (session_ending)
+        self._idle_since = None
+        self._quit_timer = QTimer(self)     # closed with downloads under way: waiting for them
+        self._quit_timer.setInterval(500)
+        self._quit_timer.timeout.connect(self._quit_when_done)
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(icons.app_icon())
@@ -623,8 +642,9 @@ class MainWindow(QMainWindow):
     def open_settings(self):
         if self.settings_page is not None:
             return                          # up already: keep what has been changed on it
-        page = self.settings_page = SettingsDialog(self.settings, self)
+        page = self.settings_page = SettingsDialog(self.settings, self, self._engine_settings)
         page.finished.connect(self._close_settings)
+        page.changed.connect(self._apply_setting)
         page.pages.currentChanged.connect(self.blossom.turned)
         # The list's toolbar makes way for one with the way back, as tall, so nothing jumps.
         self._toolbar_hidden = self.toolbar.isHidden()
@@ -645,6 +665,37 @@ class MainWindow(QMainWindow):
         self._update_actions()
         page.nav.setFocus()
 
+    def _apply_setting(self, key: str):
+        """One setting was changed and saved: only what it touches is done again."""
+        if key == 'theme':
+            theme.apply_theme(QApplication.instance(), self.settings.theme)
+            icons.clear_cache()
+        elif key in LIVE_ENGINE_KEYS:
+            self.engine.apply_settings()
+
+    def session_ending(self):
+        """Windows is signing out or shutting down: the close that follows is for good. Said
+        before it (commitDataRequest), as by the close isSavingSession() is over."""
+        self.signing_out = True
+        if self.settings_page:
+            self.settings_page.commit_boxes()
+
+    def changeEvent(self, event):
+        # In use again, so the sign-out was called off.
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.signing_out = False
+        super().changeEvent(event)
+
+    def _leave_settings_for_close(self):
+        """Before the window hides: a box losing the keyboard then would save with nobody told."""
+        page = self.settings_page
+        if page is None:
+            return
+        page.window_closing = True
+        page.reject()
+        if page.unsaved:
+            self.tray.notify(APP_NAME, page.unsaved, 5000)
+
     def _close_settings(self, result: int):
         page, self.settings_page = self.settings_page, None
         if page is None:
@@ -664,17 +715,7 @@ class MainWindow(QMainWindow):
             self.layout().activate()                    # the least height is the list's again
             self.resize(self.width(), self._height_before)
         self.view.setFocus()
-        if result != QDialog.Accepted:
-            return
-        restart_needed, check_now = page.restart_needed, page.check_now_requested
-        theme.apply_theme(QApplication.instance(), self.settings.theme)
-        icons.clear_cache()
-        self.engine.apply_settings()
-        if restart_needed:
-            QMessageBox.information(
-                self, APP_NAME,
-                'BitTorrent, proxy and advanced settings apply after Grabbit restarts.')
-        if check_now:
+        if page.check_now_requested and not self._closing:
             self.check_for_updates(True)
 
     def createPopupMenu(self):
@@ -904,6 +945,8 @@ class MainWindow(QMainWindow):
                 self.engine.set_speed_limits(value, self.settings.upload_limit_kib)
             else:
                 self.engine.set_speed_limits(self.settings.download_limit_kib, value)
+            if self.settings_page:
+                self.settings_page.reload(f'{which}_limit_kib')
             self._on_stats(self.engine.last_stats)
 
     # ------------------------------------------------------------- list glue
@@ -1047,6 +1090,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._quit_timer.stop()         # opened again: it isn't to quit after all
         self._status_visible = True
         self._refresh_status()
         if not self._ui_timer.isActive():
@@ -1225,7 +1269,10 @@ class MainWindow(QMainWindow):
         self.settings.header_state = encode(self.view.header().remembered())
         self.settings.splitter_state = encode(self.splitter.saveState())
         self.settings.details_splitter_state = encode(self.vertical_splitter.saveState())
-        self.settings.save()
+        try:
+            self.settings.save()
+        except OSError as error:        # a full disk: quitting goes on
+            log.error('could not save the window layout: %s', error)
 
     def quit_app(self):
         self._closing = True
@@ -1233,19 +1280,26 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def closeEvent(self, event):
-        if self.settings.close_to_tray and not getattr(self, '_closing', False):
-            event.ignore()
-            self.hide()
-            self.tray.notify(APP_NAME, 'Grabbit is still running in the notification area.', 3000)
-            return
+        # Windows signing out is not someone closing the window: nothing waits or holds that up.
+        if not self._closing and not self.signing_out:
+            keep = self.settings.close_to_tray or self.background
+            if keep or self._under_way() is not None:
+                event.ignore()
+                self._leave_settings_for_close()        # closing the window leaves Settings
+                self.hide()
+                if not keep:
+                    self._quit_once_done()
+                elif self.settings.close_to_tray:
+                    self.tray.notify(APP_NAME, 'Grabbit is still running in the notification area.', 3000)
+                return
+        self._closing = True
+        self._quit_timer.stop()
+        self._leave_settings_for_close()    # or the layout would be saved with the toolbar put away
         # Get off the screen first: everything below is bookkeeping, and a
         # window that lingers while it happens just looks stuck.
         self.hide()
         self.tray.stop()
         QApplication.processEvents()
-
-        if self.settings_page:
-            self.settings_page.reject()     # or the layout would be saved with the toolbar put away
 
         self._save_layout()
         self.engine.shutdown()
@@ -1255,3 +1309,34 @@ class MainWindow(QMainWindow):
         # The app keeps running with no windows open (so the tray option works),
         # so closing for real has to end it explicitly.
         QApplication.instance().quit()
+
+    def _under_way(self):
+        """How many downloads closing should wait for, or None when nothing is going on."""
+        jobs = [task_id for task_id, job in list(self.engine._media_jobs.items())
+                if not job.paused or job.converting]    # FFmpeg at work goes on through a pause
+        tasks = {task.id for task in self.engine.store
+                 if self.engine.running and (task.state in UNDER_WAY
+                                             # paused for a game, to go on after it
+                                             or task.game_paused and not task.completed_at)}
+        tasks.update(jobs, self._pending_magnets)
+        # A removed one's files still going, or a question of ours still up (which files of a
+        # torrent, a link added from the tray).
+        if tasks or self.engine._clearing or self.engine._deleting or QApplication.activeModalWidget():
+            return len(tasks)
+        return None
+
+    def _quit_once_done(self):
+        count = self._under_way()
+        self._idle_since = None
+        self._quit_timer.start()
+        if count:
+            downloads = '1 download' if count == 1 else f'{count} downloads'
+            self.tray.notify(APP_NAME, f'Grabbit is finishing {downloads} and will then quit.', 5000)
+
+    def _quit_when_done(self):
+        if self._under_way() is not None:
+            self._idle_since = None
+        elif self._idle_since is None:
+            self._idle_since = time.monotonic()
+        elif time.monotonic() - self._idle_since >= IDLE_BEFORE_QUIT:
+            self.quit_app()

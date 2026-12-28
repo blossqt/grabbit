@@ -84,6 +84,7 @@ class _Engine(QObject):
     global_stats = Signal(dict)
     engine_message = Signal(str, str)
     running = True
+    _media_jobs, _clearing, _deleting = {}, [], set()         # what closing the window looks at
 
     def __init__(self):
         super().__init__()

@@ -90,6 +90,7 @@ class Engine(QObject):
         self._looks: dict = {}             # task_id -> the look at its files under way (ondisk)
         self._clearing: list = []          # folders a removed download's file is being deleted from
         self._held: set = set()            # task_ids waiting for that before they start
+        self._deleting: set = set()        # removed task_ids whose files are not all gone yet
         self._named: set = set()           # gids whose file's name aria2 was asked for (_note_out)
 
         self._snapshot_ready.connect(self._apply_snapshot)
@@ -1109,6 +1110,8 @@ class Engine(QObject):
             self.task_removed.emit(task_id)
             if delete_files and paths:
                 over = functools.partial(self._delete_when_over, paths, job, task, removed)
+                if job or self.running or self.client:
+                    self._deleting.add(task.id)         # quitting waits for it
                 if job:             # may take a while to end: not on a thread aria2 needs
                     threading.Thread(target=self._guard, daemon=True, args=(over,)).start()
                 elif task.kind == KIND_MEDIA:
@@ -1173,6 +1176,7 @@ class Engine(QObject):
         finally:
             if folder:
                 self._clearing.remove(folder)
+            self._deleting.discard(task.id)
 
     def _being_cleared(self, task: Task) -> bool:
         return any(_overlap(_folder(task), folder) for folder in list(self._clearing))
