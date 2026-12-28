@@ -418,14 +418,14 @@ def main():
     # for each one in the window, the refused-download hint naming the right one.
     from PySide6.QtWidgets import QStackedWidget
     from grabbit import media
-    from grabbit.ui.settings_dialog import SettingsDialog
     from grabbit.ui.suitesettings import Nav
-    dialog = SettingsDialog(engine.settings, window)
+    window.open_settings()
+    dialog = window.settings_page
     names = dialog.findChild(Nav).titles()
     report('every Settings page is in the list, by its name',
            len(names) == dialog.findChild(QStackedWidget).count() and 'Videos and photos' in names
            and 'Videos and photos' in media.REFUSED_HINT, ' | '.join(names))
-    dialog.deleteLater()
+    dialog.reject()
 
     # Watch, with no mpv or VLC: a Store app - Windows 11's Media Player -
     # cannot reach the stream server, so a stream goes to the desktop Windows
