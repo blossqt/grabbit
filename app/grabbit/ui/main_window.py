@@ -87,6 +87,7 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self._clipboard_seen = ''
         self._pending_magnets: list = []
+        self.settings_page = None           # Settings, while it is up in place of the list
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(icons.app_icon())
@@ -140,6 +141,7 @@ class MainWindow(QMainWindow):
         bar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         bar.setMovable(False)
         self.addToolBar(bar)
+        self.toolbar = bar
 
         self.action_add = QAction(icons.icon('add', icons.theme_color('accent')), 'Add link', self)
         self.action_add.setShortcut(QKeySequence('Ctrl+N'))
@@ -233,6 +235,10 @@ class MainWindow(QMainWindow):
                          ('Ctrl+Q', 'Quit')])])
         self.action_graph.toggled.connect(self.show_graph)
         view_menu.addAction(self.action_graph)
+        # What acts on the list, or opens Settings: off while Settings is up (open_settings). So is
+        # looking for updates, as one restarts Grabbit, and what was changed there would be lost.
+        self._list_actions = [remove_files, select_all, self.action_graph, self.action_settings,
+                              self.action_check_updates]
 
         tools_menu = self.menuBar().addMenu('&Tools')
         tools_menu.addAction(self.action_settings)
@@ -354,7 +360,10 @@ class MainWindow(QMainWindow):
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setCollapsible(0, False)
-        self.setCentralWidget(self.splitter)
+        self.body = theme.Pages()           # the list, and Settings over it while open
+        self.body.addWidget(self.splitter)
+        self.body.currentChanged.connect(self.blossom.turned)
+        self.setCentralWidget(self.body)
         self._update_empty()
 
         self.view.selectionModel().selectionChanged.connect(self._on_selection_changed)
@@ -612,11 +621,52 @@ class MainWindow(QMainWindow):
                 open_path(task.save_dir)
 
     def open_settings(self):
-        self._settle()
-        with _freed(SettingsDialog(self.settings, self)) as dialog:
-            if dialog.exec() != QDialog.Accepted:
-                return
-            restart_needed, check_now = dialog.restart_needed, dialog.check_now_requested
+        if self.settings_page is not None:
+            return                          # up already: keep what has been changed on it
+        page = self.settings_page = SettingsDialog(self.settings, self)
+        page.finished.connect(self._close_settings)
+        page.pages.currentChanged.connect(self.blossom.turned)
+        # The list's toolbar makes way for one with the way back, as tall, so nothing jumps.
+        self._toolbar_hidden = self.toolbar.isHidden()
+        self.back_bar = QToolBar('Back')
+        self.back_bar.setMovable(False)
+        back = self.back_bar.addAction('‹  Back')
+        back.setShortcut(QKeySequence(Qt.Key_Escape))     # wherever the focus is; gone with the bar
+        back.triggered.connect(page.reject)
+        if not self._toolbar_hidden:
+            self.back_bar.setFixedHeight(self.toolbar.sizeHint().height())
+        self._height_before = self.height()     # see _close_settings
+        self.toolbar.hide()
+        self.addToolBar(self.back_bar)
+        self.body.addWidget(page)
+        self.body.setCurrentWidget(page)
+        for action in self._list_actions:
+            action.setEnabled(False)
+        self._update_actions()
+        page.nav.setFocus()
+
+    def _close_settings(self, result: int):
+        page, self.settings_page = self.settings_page, None
+        if page is None:
+            return
+        # A window near its least height was pushed taller to fit the page: not for good.
+        pushed = self._height_before < self.height() == self.minimumHeight()
+        self.body.setCurrentWidget(self.splitter)
+        self.body.removeWidget(page)
+        page.deleteLater()
+        self.removeToolBar(self.back_bar)
+        self.back_bar.deleteLater()
+        self.toolbar.setVisible(not self._toolbar_hidden)
+        for action in self._list_actions:
+            action.setEnabled(True)
+        self._update_actions()
+        if pushed:
+            self.layout().activate()                    # the least height is the list's again
+            self.resize(self.width(), self._height_before)
+        self.view.setFocus()
+        if result != QDialog.Accepted:
+            return
+        restart_needed, check_now = page.restart_needed, page.check_now_requested
         theme.apply_theme(QApplication.instance(), self.settings.theme)
         icons.clear_cache()
         self.engine.apply_settings()
@@ -626,6 +676,10 @@ class MainWindow(QMainWindow):
                 'BitTorrent, proxy and advanced settings apply after Grabbit restarts.')
         if check_now:
             self.check_for_updates(True)
+
+    def createPopupMenu(self):
+        # The toolbars' right-click menu would bring the list's toolbar back over Settings.
+        return None if self.settings_page else super().createPopupMenu()
 
     def show_about(self):
         aria2 = self.engine.aria2_version() or 'not running'
@@ -897,7 +951,9 @@ class MainWindow(QMainWindow):
             self.engine.pause([task.id])
 
     def _update_actions(self):
-        tasks = [self.engine.store.get(i) for i in self._selected_ids()]
+        # none while Settings is up: nothing acts on a list that can't be seen
+        ids = [] if self.settings_page else self._selected_ids()
+        tasks = [self.engine.store.get(i) for i in ids]
         tasks = [t for t in tasks if t]
         self.action_pause.setEnabled(any(t.state in RUNNING_STATES or t.state == State.QUEUED
                                          for t in tasks))
@@ -1187,6 +1243,9 @@ class MainWindow(QMainWindow):
         self.hide()
         self.tray.stop()
         QApplication.processEvents()
+
+        if self.settings_page:
+            self.settings_page.reject()     # or the layout would be saved with the toolbar put away
 
         self._save_layout()
         self.engine.shutdown()
