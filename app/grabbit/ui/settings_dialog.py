@@ -8,15 +8,11 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QDialog, QDialogButt
                                QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
                                QSpinBox)
 
-from .. import APP_NAME, APP_VERSION, associations, media
+from .. import APP_NAME, APP_VERSION, associations
 from ..paths import data_dir, find_tool
 from ..settings import COOKIE_BROWSERS, VIDEO_QUALITIES
 from . import icons, suitesettings, theme
 from .suitesettings import form, label, note, section, switch
-
-# Where a refused download is told to look, as this window names it. Set here rather than in
-# media.py, which the phone app shares (and clears this in).
-media.REFUSED_HINT = 'Sign in through Settings › Videos and photos › "Use cookies from". Firefox works best.'
 
 
 class SettingsDialog(QDialog):
