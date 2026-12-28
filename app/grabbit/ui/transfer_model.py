@@ -11,6 +11,9 @@ from . import icons, theme
 
 SORT_ROLE = Qt.UserRole + 1
 TASK_ID_ROLE = Qt.UserRole + 2
+_CELL_ROLES = frozenset((Qt.DisplayRole, Qt.DecorationRole, Qt.ToolTipRole, Qt.TextAlignmentRole,
+                         SORT_ROLE, TASK_ID_ROLE))
+_RIGHT = int(Qt.AlignRight | Qt.AlignVCenter)
 
 COL_NAME, COL_SIZE, COL_PROGRESS, COL_STATUS, COL_PEERS, COL_DOWN, COL_UP, COL_ETA, \
     COL_RATIO, COL_ADDED, COL_PATH = range(11)
@@ -77,7 +80,8 @@ class TransferModel(QAbstractTableModel):
             return -1
 
     def data(self, index, role=Qt.DisplayRole):
-        if not index.isValid():
+        # The view also asks for font, colours and other roles that use Qt's defaults.
+        if role not in _CELL_ROLES or not index.isValid():
             return None
         task = self.task_at(index.row())
         if task is None:
@@ -86,6 +90,10 @@ class TransferModel(QAbstractTableModel):
 
         if role == TASK_ID_ROLE:
             return task.id
+        if role == SORT_ROLE:
+            return self.sort_value(task, column)
+        if role == Qt.DisplayRole:
+            return self.words(task, column)
         if role == Qt.DecorationRole and column == COL_NAME:
             return task_icon(task)
         if role == Qt.ToolTipRole:
@@ -96,27 +104,37 @@ class TransferModel(QAbstractTableModel):
                 lines.append(task.save_dir)
             return '\n'.join(lines)
         if role == Qt.TextAlignmentRole and column not in (COL_NAME, COL_STATUS, COL_PATH):
-            return int(Qt.AlignRight | Qt.AlignVCenter)
+            return _RIGHT
+        return None
 
-        if role == SORT_ROLE:
-            # Every number goes as a float: Qt compares two as the first one's type, which for a small
-            # int on Windows is 32 bits, so 3 GB against 300 MB came out below zero, and seconds were
-            # rounded.
-            return {
-                COL_NAME: (task.name or '').lower(),
-                COL_SIZE: float(task.total),
-                COL_PROGRESS: task.progress,
-                COL_STATUS: task.state,
-                COL_PEERS: float(task.seeds * 1000 + task.connections),
-                COL_DOWN: float(task.down_speed),
-                COL_UP: float(task.up_speed),
-                COL_ETA: float(task.eta) if task.eta is not None else float('inf'),
-                COL_RATIO: task.ratio,
-                COL_ADDED: float(task.added_at),
-                COL_PATH: (task.save_dir or '').lower(),
-            }.get(column, '')
-
-        return self.words(task, column) if role == Qt.DisplayRole else None
+    @staticmethod
+    def sort_value(task, column: int):
+        """The proxy requests both rows' sort values for every comparison. Every number goes as a float: Qt
+        compares two as the first one's type, which for a small int on Windows is 32 bits, so 3 GB against
+        300 MB came out below zero, and seconds were rounded."""
+        if column == COL_ADDED:
+            return float(task.added_at)
+        if column == COL_NAME:
+            return (task.name or '').lower()
+        if column == COL_SIZE:
+            return float(task.total)
+        if column == COL_PROGRESS:
+            return task.progress
+        if column == COL_STATUS:
+            return task.state
+        if column == COL_PEERS:
+            return float(task.seeds * 1000 + task.connections)
+        if column == COL_DOWN:
+            return float(task.down_speed)
+        if column == COL_UP:
+            return float(task.up_speed)
+        if column == COL_ETA:
+            return float(task.eta) if task.eta is not None else float('inf')
+        if column == COL_RATIO:
+            return task.ratio
+        if column == COL_PATH:
+            return (task.save_dir or '').lower()
+        return ''
 
     @staticmethod
     def words(task, column: int):
@@ -255,15 +273,7 @@ class ProgressDelegate(QStyledItemDelegate):
 
     def paint(self, painter: QPainter, option, index):
         self.initStyleOption(option, index)
-        style = QApplication.style()
-        style.drawPrimitive(style.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget)
-
         value = index.data(Qt.DisplayRole)
-        try:
-            fraction = max(0.0, min(1.0, float(value)))
-        except (TypeError, ValueError):
-            fraction = 0.0
-
         task_id = index.data(TASK_ID_ROLE)
         state = None
         model = index.model()
@@ -271,6 +281,16 @@ class ProgressDelegate(QStyledItemDelegate):
         if source is not None and task_id:
             task = source.engine.store.get(task_id)
             state = task.state if task else None
+        self.draw(painter, option, value, state)
+
+    def draw(self, painter: QPainter, option, value, state):
+        """The cell, by what it shows: TransferView knows it without asking the model."""
+        style = QApplication.style()
+        style.drawPrimitive(style.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget)
+        try:
+            fraction = max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            fraction = 0.0
 
         cell = QRectF(option.rect)
         ring = QRectF(cell.x() + 6, cell.center().y() - self.RING / 2, self.RING, self.RING)

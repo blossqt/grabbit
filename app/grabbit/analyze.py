@@ -120,6 +120,9 @@ def matching_extractor(url: str) -> str:
     global _EXTRACTOR_CACHE
     if _EXTRACTOR_CACHE is None:
         try:
+            # The package before its part: asked for the part, while another thread is still
+            # loading the package (app.load_ytdlp), Python calls it a deadlock and one of them fails.
+            import yt_dlp                                 # noqa: F401
             from yt_dlp.extractor import gen_extractor_classes
             _EXTRACTOR_CACHE = [ie for ie in gen_extractor_classes()
                                 if ie.ie_key() not in ('Generic',) and ie.working()]
