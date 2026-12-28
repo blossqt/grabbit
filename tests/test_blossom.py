@@ -123,6 +123,24 @@ class BlossomTest(unittest.TestCase):
         QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, local)
         self.assertEqual(view.selectionModel().selectedRows()[0].row(), view.indexAt(local).row())
 
+    def test_it_neither_dims_nor_brightens_whole_while_a_column_is_dragged(self):
+        """The words' share of it crossed the line and back as the column went, and all of it flickered."""
+        from unittest import mock
+        blossom, place = self.blossom, self.blossom.rect()
+        all_over, none = (place,), ()
+        left = lambda: blossom._shade(place).pixelColor(0, 0).alpha()
+        blossom._words = none
+        self.assertEqual(left(), 255)
+        with mock.patch.object(suitebloom.QApplication, 'mouseButtons', return_value=Qt.LeftButton):
+            blossom._words = all_over
+            blossom._shade(place)
+            self.assertFalse(blossom._much, 'as it was, while the button is down')
+        with mock.patch.object(suitebloom, 'words_over', return_value=list(all_over)):
+            blossom._find_words()                       # the same words, the button up
+            blossom._shade(place)
+        self.assertTrue(blossom._much, 'and then as the words have it')
+        self.assertFalse(blossom._held)
+
     def check_words_cover_the_rows(self):
         """Every cell in sight that says something, where the flower is, is among the words."""
         view, place = self.window.view, self.blossom.rect()
