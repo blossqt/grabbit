@@ -3,6 +3,7 @@
 import contextlib
 import logging
 import os
+import secrets
 import threading
 import time
 
@@ -10,8 +11,8 @@ from PySide6.QtCore import QByteArray, QEvent, QPoint, QSize, Qt, QTimer, QUrl, 
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog,
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                               QProgressDialog, QPushButton, QSplitter,
+                               QListWidget, QListWidgetItem, QMainWindow, QMenu,
+                               QPlainTextEdit, QProgressDialog, QPushButton, QSplitter,
                                QToolBar, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, APP_VERSION, selfupdate, updates
@@ -27,6 +28,7 @@ from .details import DetailsPanel
 from .settings_dialog import SettingsDialog, restart_values
 from .speedgraph import SpeedGraph
 from .suitebloom import Blossom
+from .suitetoast import ToastStack, ask, choose, tell
 from .torrent_dialog import TorrentFilesDialog
 from .transfer_model import (COL_NAME, COL_PROGRESS, ProgressDelegate, TASK_ID_ROLE,
                              TransferFilter, TransferModel)
@@ -97,6 +99,7 @@ class MainWindow(QMainWindow):
         self.engine = engine
         self.settings = settings
         self._clipboard_seen = ''
+        self._copied = ('', [])             # the last copied link's card: its token and links
         self._pending_magnets: list = []
         self.settings_page = None           # Settings, while it is up in place of the list
         self._engine_settings = restart_values(settings)    # what the engine starts with
@@ -116,6 +119,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._build_body()
         self._build_status_bar()
+        self.toasts = ToastStack(icons.render_app_icon(40))     # its cards, in the corner of the screen
         self._build_tray()
         self._connect_engine()
 
@@ -133,7 +137,6 @@ class MainWindow(QMainWindow):
         self._installing = False
         self._install_without_asking = False
         self._update_dialog = None
-        self._update_question = None
         self._update_cancel = threading.Event()
         self.update_checked.connect(self._on_update_checked)
         self.update_progress.connect(self._on_update_progress)
@@ -251,7 +254,7 @@ class MainWindow(QMainWindow):
             ('Downloads', [('Ctrl+N', 'Add a link'), ('Ctrl+O', 'Add a torrent file'), ('Ctrl+A', 'Choose them all'),
                            ('Del', 'Remove'), ('Shift+Del', 'Remove and delete the files')]),
             ('Grabbit', [('Ctrl+G', 'Speed graph'), ('Ctrl+,', 'Settings'), ('Ctrl+/', 'These shortcuts'),
-                         ('Ctrl+Q', 'Quit')])])
+                         ('Ctrl+Q', 'Quit Grabbit')])])
         self.action_graph.toggled.connect(self.show_graph)
         view_menu.addAction(self.action_graph)
         # What acts on the list, or opens Settings: off while Settings is up (open_settings). So is
@@ -437,14 +440,45 @@ class MainWindow(QMainWindow):
         # In Hanami's cherry-blossom icon while Hanami runs, else an icon of its own.
         self.tray = SuiteTray(APP_NAME, icons.app_icon(), self)
         self._tray_items = [
-            {'id': 'show', 'text': 'Show Grabbit', 'default': True},
+            {'id': 'show', 'text': 'Open Grabbit', 'default': True},
             {'id': 'add', 'text': 'Add link…'},
             {'separator': True},
-            {'id': 'quit', 'text': 'Exit'},
+            {'id': 'quit', 'text': 'Quit Grabbit'},
         ]
-        actions = {'show': self._restore_window, 'add': self.open_add_dialog, 'quit': self.quit_app}
-        self.tray.clicked.connect(lambda item: actions[item]() if item in actions else None)
+        self.tray.toasts = self.toasts
+        self.tray.clicked.connect(self._tray_clicked)
         self.tray.set_menu(self._tray_items, APP_NAME)
+
+    def _tray_clicked(self, item: str):
+        """A tray menu item, or a card's click id (Hanami's card or our own). A card can be clicked
+        long after it came: one about something gone or replaced does nothing."""
+        kind, _, value = item.partition(':')
+        if item == 'show':
+            self._restore_window()
+        elif item == 'add':
+            self.open_add_dialog()
+        elif item == 'quit':
+            self.quit_app()
+        elif kind == 'folder':
+            task = self.engine.store.get(value)
+            if task:
+                self._show_in_folder(task)
+        elif kind == 'copied':
+            token, links = self._copied
+            # (a window already asking something comes forward instead, and the card's link waits)
+            if value != token or any(self.engine.store.find_source(link) for link in links):
+                return
+            self._restore_window()
+            if not QApplication.activeModalWidget():
+                self._copied = ('', [])
+                QTimer.singleShot(0, lambda: self.open_add_dialog('\n'.join(links)))
+        elif kind == 'update':
+            answer = self._update_answer
+            if answer is None or answer.latest != value or self._installing:
+                return
+            self._restore_window()
+            if not QApplication.activeModalWidget():
+                QTimer.singleShot(0, lambda: self._ask_to_update(answer, True))
 
     # ---------------------------------------------------------------- engine
     def _connect_engine(self):
@@ -475,7 +509,7 @@ class MainWindow(QMainWindow):
 
     def _on_engine_message(self, level: str, message: str):
         if level == 'error':
-            QMessageBox.critical(self, APP_NAME, message)
+            self.toasts.later(APP_NAME, message, error=True)
         elif level == 'warning':
             self.statusBar().showMessage(message, 6000)
         else:
@@ -486,10 +520,10 @@ class MainWindow(QMainWindow):
         if not task or not self.settings.notify_on_complete:
             return
         if task.state == State.SEEDING:
-            body = 'Download finished, now seeding'
+            body = 'Finished, now seeding'
         else:
             body = 'Download finished'
-        self.tray.notify(task.name or APP_NAME, body, 5000)
+        self.tray.notify(task.name or APP_NAME, body, 5000, click=f'folder:{task_id}', button='Show in folder')
 
     def _on_magnet_ready(self, task_id: str):
         task = self.engine.store.get(task_id)
@@ -510,7 +544,7 @@ class MainWindow(QMainWindow):
             try:
                 meta = parse_torrent(open(task.torrent_file, 'rb').read())
             except Exception as exc:
-                QMessageBox.warning(self, APP_NAME, f'Could not read the torrent metadata: {exc}')
+                self.toasts.show('Could not read the torrent', str(exc), error=True)
                 continue
             self._settle()
             with _freed(TorrentFilesDialog(meta, None, task.save_dir or self.settings.download_dir,
@@ -593,7 +627,7 @@ class MainWindow(QMainWindow):
                 added += 1
             except Exception as exc:
                 log.exception('could not add download')
-                QMessageBox.warning(self, APP_NAME, f'Could not add that download: {exc}')
+                self.toasts.show('Could not add that download', str(exc), error=True)
         if added:
             self.statusBar().showMessage(f'Added {added} download(s)', 4000)
 
@@ -607,17 +641,10 @@ class MainWindow(QMainWindow):
             listing = '\n'.join(f'• {n}' for n in names)
             if len(ids) > 5:
                 listing += f'\n• …and {len(ids) - 5} more'
-            box = QMessageBox(self)
-            box.setWindowTitle('Remove downloads')
-            box.setIcon(QMessageBox.Question)
-            box.setText(f'Remove {len(ids)} download(s) from the list?')
-            box.setInformativeText(listing)
             delete_check = QCheckBox('Also move the downloaded files to the Recycle Bin')
             delete_check.setChecked(delete_files)
-            box.setCheckBox(delete_check)
-            box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
-            box.setDefaultButton(QMessageBox.Cancel)
-            if box.exec() != QMessageBox.Yes:
+            what = 'this download' if len(ids) == 1 else f'{len(ids)} downloads'
+            if not ask(self, f'Remove {what} from the list?', listing, 'Remove', extra=delete_check):
                 return
             delete_files = delete_check.isChecked()
         self.engine.remove(ids, delete_files)
@@ -634,10 +661,12 @@ class MainWindow(QMainWindow):
     def open_containing_folder(self):
         for task_id in self._selected_ids()[:5]:
             task = self.engine.store.get(task_id)
-            if not task:
-                continue
-            if not reveal_in_explorer(shown_path(task)):
-                open_path(task.save_dir)
+            if task:
+                self._show_in_folder(task)
+
+    def _show_in_folder(self, task):
+        if not reveal_in_explorer(shown_path(task)):
+            open_path(task.save_dir)
 
     def open_settings(self):
         if self.settings_page is not None:
@@ -693,8 +722,12 @@ class MainWindow(QMainWindow):
             return
         page.window_closing = True
         page.reject()
-        if page.unsaved:
-            self.tray.notify(APP_NAME, page.unsaved, 5000)
+        if not page.unsaved:
+            return
+        if self._closing and not self.signing_out and not self.tray.in_suite:
+            tell(self, 'Settings were not saved', page.unsaved)      # a card of ours would go with Grabbit
+        else:
+            self.tray.notify(APP_NAME, page.unsaved, 5000, error=True)
 
     def _close_settings(self, result: int):
         page, self.settings_page = self.settings_page, None
@@ -729,14 +762,12 @@ class MainWindow(QMainWindow):
             from yt_dlp.version import __version__ as ytdlp_version
         except Exception:
             ytdlp_version = 'unavailable'
-        QMessageBox.about(
-            self, f'About {APP_NAME}',
-            f'<h3>{APP_NAME} {APP_VERSION}</h3>'
-            f'<p>Downloads videos, photo posts, torrents and files from links.</p>'
-            f'<p><b>Download engine:</b> aria2 {aria2}, compiled from source<br>'
-            f'<b>Site support:</b> yt-dlp {ytdlp_version}<br>'
-            f'<b>Media tools:</b> FFmpeg, Deno</p>'
-            f'<p style="color:gray">aria2 is GPLv2+; yt-dlp is Unlicense; FFmpeg here is a GPL build.</p>')
+        tell(self, f'{APP_NAME} {APP_VERSION}',
+             'Downloads videos, photo posts, torrents and files from links.\n\n'
+             f'Download engine: aria2 {aria2}, compiled from source\n'
+             f'Site support: yt-dlp {ytdlp_version}\n'
+             'Media tools: FFmpeg, Deno\n\n'
+             'aria2 is GPLv2+; yt-dlp is Unlicense; FFmpeg here is a GPL build.', 'Close')
 
     # --------------------------------------------------------------- updates
     def after_start(self, updated: str = '', update_marker: str = '', update_failed: str = '',
@@ -786,7 +817,7 @@ class MainWindow(QMainWindow):
                 self._install_without_asking = False
                 self.install_update()
             elif manual or answer.latest not in self._update_declined:
-                self._ask_to_update(answer)
+                self._ask_to_update(answer, manual)
             return
         if self._install_without_asking:
             self._install_without_asking = False
@@ -795,43 +826,38 @@ class MainWindow(QMainWindow):
         if not manual:
             return      # up to date, or offline: nothing worth interrupting for
         if answer.error:
-            QMessageBox.warning(self, 'Check for updates',
-                                f'Updates could not be checked.\n\n{answer.error}')
+            self.toasts.show('Updates could not be checked', answer.error, error=True)
         else:
-            QMessageBox.information(self, 'Check for updates',
-                                    f'This is the newest version: {APP_NAME} {APP_VERSION}.')
+            self.toasts.show(f'{APP_NAME} is up to date', f'This is the newest version, {APP_VERSION}.')
 
-    def _ask_to_update(self, answer):
+    def _ask_to_update(self, answer, manual: bool = False):
         """Ask before installing - the permission is the point."""
+        # Nobody asked and Hanami is running: it tells of updates and installs them once Grabbit
+        # is closed, so only the banner says it here.
+        if not manual and self.tray.in_suite:
+            return
         if not self.isVisible() or self.isMinimized():
-            # Nobody is looking: say it once in the notification area, and
-            # leave the question on the banner for when the window is opened.
+            # Nobody is looking: a card, once, and the question waits on the banner and behind it.
             if answer.latest != self._update_announced:
                 self._update_announced = answer.latest
-                self.tray.notify(f'{APP_NAME} {answer.latest} is out', 'Open Grabbit to update.', 8000)
+                self.tray.notify(f'{APP_NAME} {answer.latest} is out', 'Click to update.', 8000,
+                                 click=f'update:{answer.latest}', button='Update')
             return
         blocked = selfupdate.blocker()
         active = sum(1 for task in self.engine.store if task.state in RUNNING_STATES)
-        box = QMessageBox(self)
-        box.setWindowTitle('Update Grabbit')
-        box.setIcon(QMessageBox.Information)
-        box.setText(f'{APP_NAME} {answer.latest} is available. Version {answer.current} is installed.')
         if blocked:
-            box.setInformativeText(f'{blocked}\n\nDownload the new version instead.')
-            accept = box.addButton('Download', QMessageBox.AcceptRole)
+            text, accept = f'{blocked} Download the new version instead.', 'Download'
         else:
-            carry_on = (' Downloads in progress resume after the restart.'
-                        if active else '')
-            box.setInformativeText(f'Grabbit restarts to finish updating.{carry_on}')
-            accept = box.addButton('Update now', QMessageBox.AcceptRole)
-        box.addButton('Later', QMessageBox.RejectRole)
-        box.setDefaultButton(accept)
+            carry_on = ' Downloads in progress resume after the restart.' if active else ''
+            text, accept = f'Grabbit restarts to finish updating.{carry_on}', 'Update now'
+        notes = None
         if answer.release.notes:
-            box.setDetailedText(answer.release.notes)
-        self._update_question = box         # so ui_check.py can answer it
-        box.exec()
-        self._update_question = None
-        if box.clickedButton() is accept:
+            notes = QPlainTextEdit(answer.release.notes)
+            notes.setReadOnly(True)
+            notes.setFixedHeight(120)
+            notes.setStyleSheet('QPlainTextEdit { background: transparent; border: none; }')
+        if choose(self, f'{APP_NAME} {answer.latest} is available',
+                  f'Version {answer.current} is installed. {text}', ['Later', accept], extra=notes) == 1:
             self.install_update()
         else:
             self._update_declined.add(answer.latest)
@@ -917,13 +943,13 @@ class MainWindow(QMainWindow):
         if self._update_cancel.is_set():
             self.statusBar().showMessage('Update cancelled.', 6000)
             return
-        QMessageBox.warning(self, 'Update Grabbit', f'Grabbit could not update.\n\n{message}')
+        log.warning('the update did not go in: %s', message)
+        self.toasts.show('Grabbit could not update', message, error=True)
 
     def _show_update_failed(self, version: str):
-        QMessageBox.warning(
-            self, 'Update Grabbit',
-            f'{APP_NAME} {version} could not be installed; {APP_NAME} '
-            f'{APP_VERSION} is still in use.\n\nDetails are in {selfupdate.log_path()}.')
+        # The button shows the updater's log, which says why.
+        self.toasts.show('Grabbit could not update', f'{version} was not installed.', error=True,
+                         action=('Show in folder', lambda: reveal_in_explorer(str(selfupdate.log_path()))))
 
     def _clean_up_after_updates(self):
         if not self._installing:
@@ -1173,7 +1199,9 @@ class MainWindow(QMainWindow):
         self.banner_label.setText(f'Link copied: {first[:90]}{extra}')
         self.banner.show()
         if not self.isVisible() or self.isMinimized():
-            self.tray.notify(APP_NAME, 'Copied link. Click to download it.', 4000)
+            self._copied = (secrets.token_hex(4), list(links))      # never the link itself in the id
+            self.tray.notify('Copied link', 'Click to download it.', 4000,
+                             click=f'copied:{self._copied[0]}', button='Download')
 
     def _banner_accept(self):
         self.open_add_dialog('\n'.join(getattr(self, '_banner_links', [])))

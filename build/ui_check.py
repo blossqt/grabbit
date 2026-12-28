@@ -266,6 +266,7 @@ def main():
     theme.apply_theme(app, 'dark')
 
     from grabbit import APP_VERSION, updates
+    from grabbit.ui import main_window
     from grabbit.ui.main_window import MainWindow
 
     # The window asks GitHub for a newer Grabbit the moment it is up. Here it
@@ -366,15 +367,11 @@ def main():
     # The question is modal, so answer it the way a person would.
     asked = []
 
-    def answer_later():
-        box = window._update_question
-        if box is None:
-            QTimer.singleShot(50, answer_later)
-            return
-        asked.append(box.text())
-        next(b for b in box.buttons() if b.text() == 'Later').click()
+    def answer_later(parent, title, text, buttons, **more):
+        asked.append(title)
+        return buttons.index('Later')
 
-    QTimer.singleShot(50, answer_later)
+    main_window.choose = answer_later
     window._on_update_checked(newer, False)
     report('a check that finds one asks before updating', asked and '9.0.0' in asked[0],
            asked[0] if asked else 'never asked')

@@ -4,7 +4,7 @@ import logging
 import os
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from .. import player as player_mod
 from .. import streamserver
@@ -31,13 +31,21 @@ class _Resolve(QRunnable):
             self.signals.done.emit(None, str(exc))
 
 
+def _say(window, title: str, text: str = '') -> None:
+    """An error card from the main window's stack, for it or a window of its own."""
+    while window is not None and not hasattr(window, 'toasts'):
+        window = window.parentWidget()
+    if window is not None:
+        window.toasts.show(title, text, error=True)
+
+
 def play_file(path: str, parent=None) -> bool:
     """Play a file that is already on disk."""
     if not path or not os.path.exists(path):
         return False
     ok, _ = player_mod.play(path, os.path.basename(path))
     if not ok and parent is not None:
-        QMessageBox.warning(parent, 'Preview', 'No video player could be started.')
+        _say(parent, 'No video player could be started')
     return ok
 
 
@@ -56,9 +64,8 @@ def play_link(url: str, settings, parent=None, on_state=None):
         if on_state:
             on_state(False, '')
         if not stream:
-            if parent is not None:
-                QMessageBox.warning(parent, 'Preview',
-                                    f'This link could not be opened for preview.\n\n{error}')
+            log.warning('could not open a preview: %s', error)
+            _say(parent, 'Could not open the preview', error)
             return
         server = streamserver.server()
         if stream.get('audio_url'):
@@ -71,10 +78,7 @@ def play_link(url: str, settings, parent=None, on_state=None):
         ok, player_name = player_mod.play(local_url, stream.get('title', ''))
         if not ok:
             streamserver.server().forget(local_url)
-            if parent is not None:
-                QMessageBox.warning(
-                    parent, 'Preview',
-                    'No video player could open the stream. Install VLC or mpv.')
+            _say(parent, 'No video player could open the stream', 'Install VLC or mpv.')
         else:
             log.info('previewing in %s', player_name)
             window = QApplication.activeWindow()

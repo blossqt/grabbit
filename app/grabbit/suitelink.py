@@ -31,7 +31,8 @@ Wire format: one JSON object per line over the named pipe
 \\\\.\\pipe\\hanami-tray-<user>.
     app -> Hanami   {"t": "hello", "app", "pid", "icon": base64 PNG}
                     {"t": "menu", "items": [...], "tooltip"}
-                    {"t": "notify", "title", "body"}
+                    {"t": "notify", "title", "body"}, and if wanted "click" (the id sent back when the
+                    card is clicked), "button" (words for a button that does so) and "error" (true)
     Hanami -> app   {"t": "click", "id"}
 """
 
@@ -145,12 +146,15 @@ class SuiteLink:
             self._outbox.append(json.dumps(message))
         _kernel32.SetEvent(self._wake)
 
-    def notify(self, title: str, body: str = '') -> bool:
-        """Show a notification from Hanami's icon; False if Hanami isn't there to show it."""
+    def notify(self, title: str, body: str = '', click: str = '', button: str = '', error: bool = False) -> bool:
+        """Have Hanami show a card in the corner; False if Hanami isn't there to show it. click: what
+        comes back through on_click if the card, or its button (named so), is clicked."""
         with self._lock:
             if not self.connected:
                 return False
-            self._outbox.append(json.dumps({'t': 'notify', 'title': title, 'body': body}))
+            message = {'t': 'notify', 'title': title, 'body': body}
+            message |= {k: v for k, v in (('click', click), ('button', button), ('error', error)) if v}
+            self._outbox.append(json.dumps(message))
         _kernel32.SetEvent(self._wake)
         return True
 

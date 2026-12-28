@@ -9,7 +9,7 @@ from logging.handlers import RotatingFileHandler
 
 from PySide6.QtCore import QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from . import APP_NAME, APP_VERSION, suitelog
 from .engine import Engine
@@ -187,9 +187,8 @@ def main(argv=None) -> int:
     window = MainWindow(engine, settings)
 
     if not engine.start():
-        QMessageBox.critical(None, APP_NAME,
-                             'The aria2 download engine could not be started.\n\n'
-                             'Check that tools\\aria2c.exe sits next to Grabbit.exe.')
+        from .ui.suitetoast import tell
+        tell(None, 'The download engine could not start', 'Check that tools\\aria2c.exe sits next to Grabbit.exe.')
         return 1
 
     window.model.reload()

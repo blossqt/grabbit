@@ -23,7 +23,7 @@ class _Note(_Tray):
         super().__init__()
         self.said = []
 
-    def notify(self, title, body='', msecs=0):
+    def notify(self, title, body='', msecs=0, **more):
         self.said.append(body)
 
 

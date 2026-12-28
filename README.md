@@ -76,7 +76,11 @@ next time Grabbit starts.
 Closing the window quits Grabbit once the downloads under way are done; opening
 it again before then keeps it running. With "Keep running in the tray when
 closed" on, or when Grabbit was started in the background, it stays in the tray.
-Exit in the tray menu quits at once.
+Quit Grabbit in the tray menu quits at once.
+
+News comes as a small card in the corner of the screen (Hanami's, while Grabbit
+is in its icon): a finished download has **Show in folder**, and a link copied
+while the window is away has **Download**.
 
 A weeping cherry in pixel art sways in the top right corner, behind the window's
 contents, while the window is the one in use and the PC is on mains power.
@@ -223,7 +227,11 @@ day after that; the phone also asks each time it is opened again, since a phone
 keeps an app in memory for days. When it is newer than the copy that is
 running, the desktop shows a banner that downloads the new zip, and the phone
 one that downloads the new APK — which installs over the old app and keeps
-everything in it. **Later** puts that version off until the app next starts.
+everything in it. The desktop also asks whether to
+update then. While Hanami is running with Grabbit in it, an automatic look says
+nothing beyond the banner, as Hanami announces updates and installs them once
+Grabbit is closed.
+**Later** puts that version off until the app next starts.
 **Help › Check for updates** asks straight away; on the phone, **Settings ›
 Check for updates**, or touch the version line at the bottom. **Settings ›
 Interface** on the desktop, and **Check by itself** on the phone, turn the

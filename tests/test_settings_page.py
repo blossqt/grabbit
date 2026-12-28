@@ -164,11 +164,11 @@ class SettingsPageTest(unittest.TestCase):
         page.commit('proxy')
         self.assertEqual(marked(), [False, True])
         self.assertEqual(self.applied, [])
-        with mock.patch.object(main_window.QMessageBox, 'information') as told, \
-                mock.patch.object(main_window.QMessageBox, 'warning') as warned:
+        with mock.patch.object(main_window, 'tell') as told, \
+                mock.patch.object(main_window.ToastStack, 'show') as carded:
             page.reject()
         told.assert_not_called()
-        warned.assert_not_called()
+        carded.assert_not_called()
         page = self.open()
         self.assertEqual([bool(page.torrent_line.property('waiting')),
                           bool(page.advanced_line.property('waiting'))], [False, True], 'still not in force')
