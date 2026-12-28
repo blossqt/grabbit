@@ -1,4 +1,4 @@
-"""The main window: toolbar, filters, transfer list, details and tray icon."""
+"""The main window: the suite's bar along the top, filters, transfer list, details and tray icon."""
 
 import contextlib
 import logging
@@ -7,13 +7,13 @@ import secrets
 import threading
 import time
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
+from PySide6.QtCore import QByteArray, QDataStream, QEvent, QPoint, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog,
-                               QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QToolButton,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu,
-                               QPlainTextEdit, QProgressDialog, QPushButton, QSplitter,
-                               QToolBar, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QProgressDialog, QPushButton, QSizePolicy, QSplitter,
+                               QVBoxLayout, QWidget)
 
 from .. import APP_NAME, APP_VERSION, selfupdate, updates
 from ..paths import data_dir
@@ -27,8 +27,9 @@ from .columns import FittingHeader
 from .details import DetailsPanel
 from .settings_dialog import SettingsDialog, restart_values
 from .speedgraph import SpeedGraph
+from .suitebar import BUTTON, LOGO, BarButton, TopBar
 from .suitebloom import Blossom
-from .suitetoast import ToastStack, ask, choose, tell
+from .suitetoast import Question, ToastStack, ask, tell
 from .torrent_dialog import TorrentFilesDialog
 from .transfer_model import (COL_NAME, COL_PROGRESS, ProgressDelegate, TASK_ID_ROLE,
                              TransferFilter, TransferModel)
@@ -63,6 +64,10 @@ KIND_FILTERS = [
 UNDER_WAY = {State.QUEUED, State.METADATA, State.EXTRACTING, State.DOWNLOADING, State.PROCESSING,
              State.CHECKING}
 IDLE_BEFORE_QUIT = 2.0      # s with nothing under way: one can end a moment before the next starts
+CARDS_MOST = 30.0           # s more, at most, for our own cards to be read before that quit
+DETAILS_SHARE = 0.3         # of the window's height, for the details until one has been dragged
+LIST_LEAST = 120            # px of list the details never take
+LEAST = (720, 500)          # the window's: room for the details and the graph, so choosing never grows it
 # Settings the running engine takes as they are changed (Engine.apply_settings).
 LIVE_ENGINE_KEYS = {'download_dir', 'max_active_downloads', 'max_media_jobs', 'connections_per_server',
                     'min_split_size_mb', 'download_limit_kib', 'upload_limit_kib'}
@@ -76,6 +81,78 @@ def _freed(dialog):
         yield dialog
     finally:
         getattr(dialog, 'dispose', dialog.deleteLater)()
+
+
+def _downloads(count: int) -> str:
+    return '1 download' if count == 1 else f'{count} downloads'
+
+
+def _say(label, text: str) -> None:
+    """A label's words, set only when they change: nothing under the flower is painted for nothing."""
+    if label.text() != text:
+        label.setText(text)
+
+
+def _choose_or_leave(parent, title: str, text: str, buttons: list, extra=None) -> int:
+    """Which button was pressed, or -1 if the box was left without a press (Esc, its close button).
+    Enter presses the first."""
+    box = Question(parent, title, text, buttons, extra=extra)
+    pressed = []
+    for index, button in enumerate(box.buttons):
+        button.clicked.connect(lambda _=False, i=index: pressed.append(i))
+    box.exec()
+    box.deleteLater()
+    return pressed[0] if pressed else -1
+
+
+def _saved_details(state: QByteArray) -> int | None:
+    """The details' height in a splitter's saved state, or None if it holds none."""
+    stream = QDataStream(state)
+    magic, _version, count = stream.readInt32(), stream.readInt32(), stream.readUInt32()
+    if magic != 0xff or count != 3:
+        return None
+    height = [stream.readInt32() for _ in range(count)][2]
+    return height if height >= 0 else None
+
+
+class _Search(QLineEdit):
+    """About 240 wide, and narrower when the window is small."""
+
+    def sizeHint(self) -> QSize:
+        return QSize(240, BUTTON)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(110, BUTTON)
+
+
+class _ListButton(BarButton):
+    """A button over the list, faded well down while it can't be used: the dark look's own greying
+    could hardly be told from a button that works."""
+
+    def _ink(self) -> None:
+        before = self._inked
+        super()._ink()
+        if self._inked == before:
+            return
+        icon = QIcon(self.icon())
+        full = icon.pixmap(self.iconSize(), self.devicePixelRatioF())
+        faded = QPixmap(full.size())
+        faded.setDevicePixelRatio(full.devicePixelRatio())
+        faded.fill(Qt.transparent)
+        painter = QPainter(faded)
+        painter.setOpacity(0.3)
+        painter.drawPixmap(0, 0, full)
+        painter.end()
+        icon.addPixmap(faded, QIcon.Disabled)
+        self.setIcon(icon)
+
+
+def _bar_style() -> str:
+    """The suite's controls, and the two halves of Add link joined into one."""
+    return theme.card_style() + """
+        QPushButton#addLink { border-top-right-radius: 0; border-bottom-right-radius: 0; padding: 6px 12px 6px 14px; }
+        QPushButton#addMore { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 6px 0; }
+    """
 
 
 class MainWindow(QMainWindow):
@@ -92,7 +169,7 @@ class MainWindow(QMainWindow):
     def __init__(self, engine, settings):
         super().__init__()
         theme.frost(self)
-        # A weeping cherry up close in the top right corner, under the toolbar, list and status bar: it
+        # A weeping cherry up close in the top right corner, under the top bar, list and status bar: it
         # sways while the window is the one in use (suitebloom.py).
         self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.92, 0.65))
         self.setProperty('_suite_place', False)     # it keeps its own size and place (settings.window_geometry)
@@ -101,12 +178,16 @@ class MainWindow(QMainWindow):
         self._clipboard_seen = ''
         self._copied = ('', [])             # the last copied link's card: its token and links
         self._pending_magnets: list = []
+        self._asking = None                 # the Add or torrent window, while one is up
+        self._waiting_adds: list = []       # what was asked to be added meanwhile
         self.settings_page = None           # Settings, while it is up in place of the list
         self._engine_settings = restart_values(settings)    # what the engine starts with
         self.background = False             # started in the background (app.py): closing goes back there
         self._closing = False               # quitting for good
         self.signing_out = False            # Windows is ending the session (session_ending)
         self._idle_since = None
+        self._details_height = None         # as last dragged; None: not yet
+        self._torrents = None               # whether the list holds any, as the columns were last told
         self._quit_timer = QTimer(self)     # closed with downloads under way: waiting for them
         self._quit_timer.setInterval(500)
         self._quit_timer.timeout.connect(self._quit_when_done)
@@ -114,10 +195,19 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(icons.app_icon())
         self.resize(1180, 720)
+        self.setMinimumSize(*LEAST)
         self.setAcceptDrops(True)
 
-        self._build_toolbar()
+        self._build_actions()
+        self._build_bar()
         self._build_body()
+        central = QWidget()                 # the suite's bar over the list, and Settings in the list's place
+        column = QVBoxLayout(central)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.top)
+        column.addWidget(self.body, 1)
+        self.setCentralWidget(central)
         self._build_status_bar()
         self.toasts = ToastStack(icons.render_app_icon(40))     # its cards, in the corner of the screen
         self._build_tray()
@@ -155,124 +245,150 @@ class MainWindow(QMainWindow):
 
         QGuiApplication.clipboard().dataChanged.connect(self._on_clipboard)
         self._update_actions()
+        self.setFocus()                     # not the search box, nor a ring round a row nobody chose
+
+    def hasHeightForWidth(self) -> bool:
+        """No: its least size is its parts'. Windows otherwise can be given the height its words
+        would like as the least, and the window grows when it comes back from the taskbar."""
+        return False
 
     # ---------------------------------------------------------------- layout
-    def _build_toolbar(self):
-        bar = QToolBar('Main')
-        bar.setIconSize(QSize(19, 19))
-        bar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        bar.setMovable(False)
-        self.addToolBar(bar)
-        self.toolbar = bar
+    def _action(self, text: str, slot, keys=None, icon: str = '') -> QAction:
+        """One of the window's actions: on the window itself, so its keys work with no menu bar."""
+        action = QAction(text, self)
+        if icon:
+            action.setIcon(icons.icon(icon))
+        if keys is not None:
+            action.setShortcut(QKeySequence(keys))
+        action.triggered.connect(lambda *_: slot())
+        self.addAction(action)
+        return action
 
-        self.action_add = QAction(icons.icon('add', icons.theme_color('accent')), 'Add link', self)
-        self.action_add.setShortcut(QKeySequence('Ctrl+N'))
-        self.action_add.triggered.connect(self.open_add_dialog)
-        bar.addAction(self.action_add)
-
-        self.action_add_file = QAction(icons.icon('file'), 'Add torrent file', self)
-        self.action_add_file.setShortcut(QKeySequence('Ctrl+O'))
-        self.action_add_file.triggered.connect(self.open_torrent_file)
-        bar.addAction(self.action_add_file)
-        bar.addSeparator()
-
-        self.action_resume = QAction(icons.icon('play'), 'Resume', self)
-        self.action_resume.triggered.connect(lambda: self.engine.resume(self._selected_ids()))
-        bar.addAction(self.action_resume)
-
-        self.action_pause = QAction(icons.icon('pause'), 'Pause', self)
-        self.action_pause.triggered.connect(lambda: self.engine.pause(self._selected_ids()))
-        bar.addAction(self.action_pause)
-
-        self.action_remove = QAction(icons.icon('trash'), 'Remove', self)
-        self.action_remove.setShortcut(QKeySequence.Delete)
-        self.action_remove.triggered.connect(lambda: self.remove_selected(False))
-        bar.addAction(self.action_remove)
-        bar.addSeparator()
-
-        self.action_open_folder = QAction(icons.icon('folder'), 'Open folder', self)
-        self.action_open_folder.triggered.connect(self.open_containing_folder)
-        bar.addAction(self.action_open_folder)
-
-        spacer = QWidget()
-        spacer.setSizePolicy(spacer.sizePolicy().horizontalPolicy().Expanding,
-                             spacer.sizePolicy().verticalPolicy().Preferred)
-        bar.addWidget(spacer)
-
-        self.search = QLineEdit()
-        self.search.setPlaceholderText('Filter')
-        self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(260)
-        self.search.addAction(icons.icon('search', icons.theme_color('dim'), 16),
-                              QLineEdit.LeadingPosition)
-        self.search.textChanged.connect(lambda text: self.proxy.set_search(text))
-        bar.addWidget(self.search)
-
-        self.action_settings = QAction(icons.icon('settings'), 'Settings', self)
-        self.action_settings.setShortcut(QKeySequence('Ctrl+,'))
-        self.action_settings.triggered.connect(self.open_settings)
-        bar.addAction(self.action_settings)
-
-        self._build_menus()
-
-    def _build_menus(self):
-        # One action, in both File and Help: File is where people look for
-        # it here, and Help is where most Windows programs keep it.
-        self.action_check_updates = QAction('Check for &updates…', self)
-        self.action_check_updates.triggered.connect(lambda: self.check_for_updates(True))
-
-        file_menu = self.menuBar().addMenu('&File')
-        file_menu.addAction(self.action_add)
-        file_menu.addAction(self.action_add_file)
-        file_menu.addSeparator()
-        file_menu.addAction(self.action_check_updates)
-        file_menu.addSeparator()
-        quit_action = QAction('E&xit', self)
-        quit_action.setShortcut(QKeySequence('Ctrl+Q'))
-        quit_action.triggered.connect(self.quit_app)
-        file_menu.addAction(quit_action)
-
-        edit_menu = self.menuBar().addMenu('&Edit')
-        edit_menu.addAction(self.action_resume)
-        edit_menu.addAction(self.action_pause)
-        edit_menu.addAction(self.action_remove)
-        remove_files = QAction('Remove and delete files…', self)
-        remove_files.setShortcut(QKeySequence('Shift+Del'))
-        remove_files.triggered.connect(lambda: self.remove_selected(True))
-        edit_menu.addAction(remove_files)
-        edit_menu.addSeparator()
-        select_all = QAction('Select all', self)
-        select_all.setShortcut(QKeySequence.SelectAll)
-        select_all.triggered.connect(lambda: self.view.selectAll())
-        edit_menu.addAction(select_all)
-
-        view_menu = self.menuBar().addMenu('&View')
+    def _build_actions(self):
+        self.action_add = self._action('Add a link', self.open_add_dialog, 'Ctrl+N', 'add')
+        self.action_add_file = self._action('Add a torrent file', self.open_torrent_file, 'Ctrl+O', 'file')
+        self.action_resume = self._action('Resume', lambda: self.engine.resume(self._selected_ids()), icon='play')
+        self.action_pause = self._action('Pause', lambda: self.engine.pause(self._selected_ids()), icon='pause')
+        self.action_remove = self._action('Remove', lambda: self.remove_selected(False), QKeySequence.Delete, 'trash')
+        remove_files = self._action('Remove and delete files…', lambda: self.remove_selected(True), 'Shift+Del')
+        self.action_open_folder = self._action('Open folder', self.open_containing_folder, icon='folder')
+        self.action_select_all = self._action('Choose them all', lambda: self.view.selectAll(), QKeySequence.SelectAll)
+        self.action_find = self._action('Search downloads', self._to_search, 'Ctrl+F')
         self.action_graph = QAction('Speed graph', self)
         self.action_graph.setCheckable(True)
         self.action_graph.setShortcut(QKeySequence('Ctrl+G'))
-        suitesettings.shortcut_sheet(self, 'Grabbit', [
-            ('Downloads', [('Ctrl+N', 'Add a link'), ('Ctrl+O', 'Add a torrent file'), ('Ctrl+A', 'Choose them all'),
-                           ('Del', 'Remove'), ('Shift+Del', 'Remove and delete the files')]),
-            ('Grabbit', [('Ctrl+G', 'Speed graph'), ('Ctrl+,', 'Settings'), ('Ctrl+/', 'These shortcuts'),
-                         ('Ctrl+Q', 'Quit Grabbit')])])
         self.action_graph.toggled.connect(self.show_graph)
-        view_menu.addAction(self.action_graph)
+        self.addAction(self.action_graph)
+        self.action_settings = self._action('Settings', self.open_settings, 'Ctrl+,')
+        self.action_check_updates = self._action('Check for updates…', lambda: self.check_for_updates(True))
+        self.action_open_data = self._action('Open data folder', lambda: open_path(str(data_dir())))
+        # (Ctrl+/ itself is the sheet's own, below; here it is only shown beside the words)
+        self.action_shortcuts = self._action('Keyboard shortcuts\tCtrl+/', self.show_shortcuts)
+        self.action_about = self._action(f'About {APP_NAME}', self.show_about)
+        self.action_quit = self._action(f'Quit {APP_NAME}', self.quit_app, 'Ctrl+Q')
+        self.action_back = self._action('Back', self._leave_settings, Qt.Key_Escape)     # only while Settings is up
+        self.action_back.setEnabled(False)
         # What acts on the list, or opens Settings: off while Settings is up (open_settings). So is
         # looking for updates, as one restarts Grabbit, and what was changed there would be lost.
-        self._list_actions = [remove_files, select_all, self.action_graph, self.action_settings,
-                              self.action_check_updates]
+        self._list_actions = [remove_files, self.action_select_all, self.action_find, self.action_graph,
+                              self.action_settings, self.action_check_updates]
+        self._shortcuts = [
+            ('Downloads', [('Ctrl+N', 'Add a link'), ('Ctrl+O', 'Add a torrent file'), ('Ctrl+F', 'Search downloads'),
+                           ('Ctrl+A', 'Choose them all'), ('Del', 'Remove'), ('Shift+Del', 'Remove and delete the files')]),
+            ('Grabbit', [('Ctrl+G', 'Speed graph'), ('Ctrl+,', 'Settings'), ('Ctrl+/', 'These shortcuts'),
+                         ('Ctrl+Q', 'Quit Grabbit')])]
+        suitesettings.shortcut_sheet(self, APP_NAME, self._shortcuts)
 
-        tools_menu = self.menuBar().addMenu('&Tools')
-        tools_menu.addAction(self.action_settings)
-        open_data = QAction('Open data folder', self)
-        open_data.triggered.connect(lambda: open_path(str(data_dir())))
-        tools_menu.addAction(open_data)
+    def _build_bar(self):
+        self.top = QWidget()
+        theme.restyle(self.top, _bar_style)
+        layout = QVBoxLayout(self.top)
+        layout.setContentsMargins(16, 12, 16, 12)
+        self.bar = TopBar(APP_NAME, icons.render_app_icon(LOGO))
+        layout.addWidget(self.bar)
+        self.bar.settings.connect(self.open_settings)
+        self.bar.back.connect(self._leave_settings)
+        self.bar.back_button.setFocusPolicy(Qt.NoFocus)     # the box being typed in is committed by leaving
+        self.bar.hanami_missing.connect(
+            lambda: self.toasts.show('Could not open Hanami', 'It may have been removed.', error=True))
 
-        help_menu = self.menuBar().addMenu('&Help')
-        help_menu.addAction(self.action_check_updates)
-        about = QAction(f'About {APP_NAME}', self)
-        about.triggered.connect(self.show_about)
-        help_menu.addAction(about)
+        self.search = _Search()
+        self.search.setPlaceholderText('Search downloads')
+        self.search.setAccessibleName('Search downloads')
+        self.search.setToolTip('Search downloads (Ctrl+F)')
+        self.search.setClearButtonEnabled(True)
+        self.search.setFixedHeight(BUTTON)
+        self.search.setMaximumWidth(240)
+        self.search.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.search.addAction(icons.icon('search', icons.theme_color('dim'), 16), QLineEdit.LeadingPosition)
+        self.search.textChanged.connect(lambda text: self.proxy.set_search(text))
+        self.bar.add(self.search)
+
+        add = QWidget()
+        halves = QHBoxLayout(add)
+        halves.setContentsMargins(0, 0, 0, 0)
+        halves.setSpacing(1)
+        self.add_button = QPushButton('Add link')
+        self.add_button.setObjectName('addLink')
+        self.add_button.setToolTip('Add a link (Ctrl+N)')
+        self.add_button.clicked.connect(lambda: self.action_add.trigger())
+        self.add_more = QPushButton()
+        self.add_more.setObjectName('addMore')
+        self.add_more.setFixedWidth(28)
+        self.add_more.setToolTip('Add a link or a torrent file')
+        self.add_more.setAccessibleName('More ways to add')
+        self.add_menu = QMenu(self.add_more)
+        self.add_menu.addActions([self.action_add, self.action_add_file])
+        self.add_more.clicked.connect(lambda: self.add_menu.popup(
+            self.add_more.mapToGlobal(QPoint(self.add_more.width() - self.add_menu.sizeHint().width(),
+                                             self.add_more.height() + 4))))
+        for button in (self.add_button, self.add_more):
+            button.setProperty('role', 'primary')
+            theme.mark(button, 'plus' if button is self.add_button else 'chevron', 16, 2)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setFixedHeight(32)
+            halves.addWidget(button)
+        self.bar.add(add)
+
+        self.more_button = self.bar.add_tool('more', 'More')
+        self.more_button.setPopupMode(QToolButton.InstantPopup)
+        self.more_menu = QMenu(self.more_button)
+        for group in ((self.action_graph, self.action_select_all), (self.action_check_updates, self.action_open_data),
+                      (self.action_shortcuts, self.action_about), (self.action_quit,)):
+            if self.more_menu.actions():
+                self.more_menu.addSeparator()
+            self.more_menu.addActions(list(group))
+        self.more_button.setMenu(self.more_menu)
+
+    def _build_list_bar(self) -> QWidget:
+        """Over the list: the filter's name, and what can be done to what is chosen."""
+        row = QWidget()
+        theme.restyle(row, theme.card_style)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(6, 0, 0, 0)
+        layout.setSpacing(4)
+        self.filter_label = suitesettings.heading('', 14)
+        self.filter_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        layout.addWidget(self.filter_label, 1)
+        self.tool_buttons = {}
+        for mark, tip, action in (('play', 'Resume', self.action_resume), ('pause', 'Pause', self.action_pause),
+                                  ('trash', 'Remove (Del)', self.action_remove),
+                                  ('folder', 'Open folder', self.action_open_folder)):
+            button = _ListButton(mark, tip, action.trigger)
+            button.setEnabled(action.isEnabled())
+            action.changed.connect(lambda b=button, a=action: b.setEnabled(a.isEnabled()))
+            self.tool_buttons[mark] = button
+            layout.addWidget(button)
+        return row
+
+    def _to_search(self):
+        self.search.setFocus(Qt.ShortcutFocusReason)
+        self.search.selectAll()
+
+    def show_shortcuts(self):
+        sheet = suitesettings.ShortcutSheet(self, APP_NAME, self._shortcuts)
+        sheet.setAttribute(Qt.WA_DeleteOnClose)
+        sheet.show()
 
     def _build_body(self):
         self.splitter = QSplitter(Qt.Horizontal)
@@ -283,6 +399,7 @@ class MainWindow(QMainWindow):
         suitesettings.sidebar(self.sidebar)         # the settings window's rows and sliding pill
         self._fill_sidebar()
         self.sidebar.currentItemChanged.connect(self._on_filter_changed)
+        self._filters = {'status': 'all', 'kind': 'all'}
         self.sidebar.itemClicked.connect(self._on_sidebar_clicked)
         self.splitter.addWidget(self.sidebar)
 
@@ -290,6 +407,7 @@ class MainWindow(QMainWindow):
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(8)
+        right_layout.addWidget(self._build_list_bar())
 
         self.banner = QWidget()
         self.banner.setObjectName('Banner')
@@ -340,7 +458,6 @@ class MainWindow(QMainWindow):
         self.view.setModel(self.proxy)
         self.view.setRootIsDecorated(False)
         self.view.setUniformRowHeights(True)
-        self.view.setAlternatingRowColors(True)
         self.view.setSortingEnabled(True)
         self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -364,6 +481,7 @@ class MainWindow(QMainWindow):
             signal.connect(self._update_empty)
 
         self.details = DetailsPanel(self.engine, self)
+        self.details.hide()                 # until something is chosen: the list has the room
 
         # The graph is a pane of its own between the list and the details, so
         # dragging either handle resizes it. It starts hidden; the sidebar and
@@ -378,14 +496,15 @@ class MainWindow(QMainWindow):
         self.vertical_splitter.setStretchFactor(0, 3)
         self.vertical_splitter.setStretchFactor(1, 2)
         self.vertical_splitter.setStretchFactor(2, 1)
+        self.vertical_splitter.splitterMoved.connect(self._details_dragged)
         self.splitter.addWidget(self.vertical_splitter)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setCollapsible(0, False)
+        self.splitter.setContentsMargins(8, 0, 8, 8)
         self.body = theme.Pages()           # the list, and Settings over it while open
         self.body.addWidget(self.splitter)
         self.body.currentChanged.connect(self.blossom.turned)
-        self.setCentralWidget(self.body)
         self._update_empty()
 
         self.view.selectionModel().selectionChanged.connect(self._on_selection_changed)
@@ -431,6 +550,7 @@ class MainWindow(QMainWindow):
             widget.setToolTip('Click to set a speed limit')
         self.down_label.mousePressEvent = lambda event: self._ask_limit('download')
         self.up_label.mousePressEvent = lambda event: self._ask_limit('upload')
+        self.engine_label.hide()            # shown only when the engine has stopped
         bar.addWidget(self.engine_label)
         bar.addPermanentWidget(self.count_label)
         bar.addPermanentWidget(self.down_label)
@@ -489,11 +609,14 @@ class MainWindow(QMainWindow):
         self.engine.magnet_ready.connect(self._on_magnet_ready)
         self.engine.global_stats.connect(self._on_stats)
         self.engine.engine_message.connect(self._on_engine_message)
+        self.engine.task_added.connect(self._check_torrents)
+        self.engine.task_removed.connect(self._check_torrents)
 
     def _on_tasks_updated(self, task_ids):
         self.model.update_tasks(task_ids)
         if self._status_visible and self.details.task_id in task_ids:
             self.details.refresh()
+        self._check_torrents()              # a link can turn out to be a torrent
         self._update_actions()
 
     def _on_stats(self, stats):
@@ -503,8 +626,8 @@ class MainWindow(QMainWindow):
         down_kib, up_kib = self.engine.limits()
         limit_down = f' / {down_kib} KiB/s' if down_kib else ''
         limit_up = f' / {up_kib} KiB/s' if up_kib else ''
-        self.down_label.setText(f'  ↓ {down}{limit_down}  ')
-        self.up_label.setText(f'  ↑ {up}{limit_up}  ')
+        _say(self.down_label, f'  ↓ {down}{limit_down}  ')
+        _say(self.up_label, f'  ↑ {up}{limit_up}  ')
         self.tray.set_menu(self._tray_items, f'{APP_NAME}\n↓ {down}   ↑ {up}')
 
     def _on_engine_message(self, level: str, message: str):
@@ -536,7 +659,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._drain_magnets)
 
     def _drain_magnets(self):
-        while self._pending_magnets:
+        while self._pending_magnets and self._asking is None:     # one window at a time
             task_id = self._pending_magnets.pop(0)
             task = self.engine.store.get(task_id)
             if not task or not task.torrent_file or not os.path.exists(task.torrent_file):
@@ -549,7 +672,7 @@ class MainWindow(QMainWindow):
             self._settle()
             with _freed(TorrentFilesDialog(meta, None, task.save_dir or self.settings.download_dir,
                                            self.settings.recent_dirs, parent=self)) as dialog:
-                if dialog.exec() == QDialog.Accepted:
+                if self._ask_in(dialog):
                     folder = dialog.save_dir() or task.save_dir
                     self.settings.remember_dir(folder)
                     self.settings.save()
@@ -573,29 +696,62 @@ class MainWindow(QMainWindow):
         self._settle()
 
     def open_add_dialog(self, text: str = ''):
-        clipboard_text = ''
-        if not text:
-            clipboard = QGuiApplication.clipboard().text()
-            if extract_links(clipboard or ''):
-                clipboard_text = clipboard.strip()
-        self._covered_by_add()
-        with _freed(AddDialog(self.settings, self, text or clipboard_text)) as dialog:
-            if dialog.exec() == QDialog.Accepted:
-                self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
-                self.settings.remember_dir(dialog.save_dir)
-                self.settings.save()
+        if not text and self._asking is None:
+            clipboard = (QGuiApplication.clipboard().text() or '').strip()
+            if extract_links(clipboard):
+                text = clipboard
+        self._add_window(text, remember=True)
 
     def open_torrent_file(self):
         paths, _ = QFileDialog.getOpenFileNames(self, 'Open torrent files', self.settings.download_dir,
                                                 'Torrents (*.torrent);;All files (*)')
-        if not paths:
+        if paths:
+            self._add_window(torrents=paths)
+
+    def _add_window(self, text: str = '', torrents=(), typed: str = '', remember: bool = False):
+        """The Add window, one at a time. Asked for again while it or the torrent window is up, that
+        one comes forward, and what came with the asking waits for it to close."""
+        up = self._asking
+        if up is not None:
+            adding = isinstance(up, AddDialog)
+            there = set(extract_links(up.input.toPlainText())) if adding else set()
+            if torrents or set(extract_links(text or typed)) - there or not (adding or text or typed):
+                self._waiting_adds.append(dict(text=text, torrents=torrents, typed=typed, remember=remember))
+            self._restore_window()
+            up.raise_()
+            up.activateWindow()
             return
         self._covered_by_add()
-        with _freed(AddDialog(self.settings, self)) as dialog:
-            for path in paths:
+        with _freed(AddDialog(self.settings, self, text)) as dialog:
+            for path in torrents:
                 dialog.add_torrent_file(path)
-            if dialog.exec() == QDialog.Accepted:
+            if typed:
+                dialog.input.setPlainText(typed)
+            if self._ask_in(dialog):
                 self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
+                if remember:
+                    self.settings.remember_dir(dialog.save_dir)
+                    self.settings.save()
+
+    def _ask_in(self, dialog) -> bool:
+        """Show the Add or torrent window and wait for it: modal to this window only, so Grabbit's
+        cards can still be clicked. Whether it was accepted."""
+        dialog.setWindowModality(Qt.WindowModal)
+        self._asking = dialog
+        try:
+            return dialog.exec() == QDialog.Accepted
+        finally:
+            self._asking = None
+            QTimer.singleShot(0, self._next_window)
+
+    def _next_window(self):
+        """What was waiting for the Add or torrent window to close."""
+        if self._closing or self._asking is not None:
+            return
+        if self._pending_magnets:
+            self._drain_magnets()
+        elif self._waiting_adds:
+            self._add_window(**self._waiting_adds.pop(0))
 
     def _run_requests(self, requests, save_dir: str, start: bool):
         added = 0
@@ -629,7 +785,7 @@ class MainWindow(QMainWindow):
                 log.exception('could not add download')
                 self.toasts.show('Could not add that download', str(exc), error=True)
         if added:
-            self.statusBar().showMessage(f'Added {added} download(s)', 4000)
+            self.statusBar().showMessage(f'Added {_downloads(added)}', 4000)
 
     def remove_selected(self, delete_files: bool):
         ids = self._selected_ids()
@@ -675,24 +831,20 @@ class MainWindow(QMainWindow):
         page.finished.connect(self._close_settings)
         page.changed.connect(self._apply_setting)
         page.pages.currentChanged.connect(self.blossom.turned)
-        # The list's toolbar makes way for one with the way back, as tall, so nothing jumps.
-        self._toolbar_hidden = self.toolbar.isHidden()
-        self.back_bar = QToolBar('Back')
-        self.back_bar.setMovable(False)
-        back = self.back_bar.addAction('‹  Back')
-        back.setShortcut(QKeySequence(Qt.Key_Escape))     # wherever the focus is; gone with the bar
-        back.triggered.connect(page.reject)
-        if not self._toolbar_hidden:
-            self.back_bar.setFixedHeight(self.toolbar.sizeHint().height())
+        # The bar's buttons make way for Back, in the same row, so nothing jumps.
         self._height_before = self.height()     # see _close_settings
-        self.toolbar.hide()
-        self.addToolBar(self.back_bar)
+        self.bar.show_back(True)
+        self.action_back.setEnabled(True)           # Esc, wherever the focus is
         self.body.addWidget(page)
         self.body.setCurrentWidget(page)
         for action in self._list_actions:
             action.setEnabled(False)
         self._update_actions()
         page.nav.setFocus()
+
+    def _leave_settings(self):
+        if self.settings_page:
+            self.settings_page.reject()
 
     def _apply_setting(self, key: str):
         """One setting was changed and saved: only what it touches is done again."""
@@ -738,9 +890,8 @@ class MainWindow(QMainWindow):
         self.body.setCurrentWidget(self.splitter)
         self.body.removeWidget(page)
         page.deleteLater()
-        self.removeToolBar(self.back_bar)
-        self.back_bar.deleteLater()
-        self.toolbar.setVisible(not self._toolbar_hidden)
+        self.bar.show_back(False)
+        self.action_back.setEnabled(False)
         for action in self._list_actions:
             action.setEnabled(True)
         self._update_actions()
@@ -750,10 +901,6 @@ class MainWindow(QMainWindow):
         self.view.setFocus()
         if page.check_now_requested and not self._closing:
             self.check_for_updates(True)
-
-    def createPopupMenu(self):
-        # The toolbars' right-click menu would bring the list's toolbar back over Settings.
-        return None if self.settings_page else super().createPopupMenu()
 
     def show_about(self):
         aria2 = self.engine.aria2_version() or 'not running'
@@ -856,10 +1003,11 @@ class MainWindow(QMainWindow):
             notes.setReadOnly(True)
             notes.setFixedHeight(120)
             notes.setStyleSheet('QPlainTextEdit { background: transparent; border: none; }')
-        if choose(self, f'{APP_NAME} {answer.latest} is available',
-                  f'Version {answer.current} is installed. {text}', ['Later', accept], extra=notes) == 1:
+        pressed = _choose_or_leave(self, f'{APP_NAME} {answer.latest} is available',
+                                   f'Version {answer.current} is installed. {text}', ['Later', accept], extra=notes)
+        if pressed == 1:
             self.install_update()
-        else:
+        elif pressed == 0:          # "Later" itself: leaving the box says nothing
             self._update_declined.add(answer.latest)
 
     def install_update(self):
@@ -1001,9 +1149,39 @@ class MainWindow(QMainWindow):
             self.empty_label.setGeometry(self.view.viewport().rect())
         return super().eventFilter(watched, event)
 
+    def _show_details(self, on: bool):
+        """The details only with something chosen, at the height they were last dragged to."""
+        if on != self.details.isHidden():
+            return
+        self.details.setVisible(on)
+        if not on:
+            return
+        self.vertical_splitter.refresh()    # the sizes now have their handle's room taken off
+        sizes = self.vertical_splitter.sizes()
+        total, graph = sum(sizes), sizes[1]
+        height = self._details_height
+        if height is None:
+            height = int(total * DETAILS_SHARE)
+        if height:                          # (0: dragged shut)
+            height = max(self.details.minimumSizeHint().height(), min(height, total - graph - LIST_LEAST))
+        if total > height:
+            self.vertical_splitter.setSizes([max(0, total - graph - height), graph, height])
+
+    def _details_dragged(self, *_):
+        if not self.details.isHidden():
+            self._details_height = self.vertical_splitter.sizes()[2]
+
+    def _check_torrents(self, *_):
+        """Peers, Up and Ratio are only worth their room with a torrent in the list."""
+        torrents = any(task.is_torrent for task in self.engine.store)
+        if torrents != self._torrents:
+            self._torrents = torrents
+            self.view.header().set_torrents(torrents)
+
     def _on_selection_changed(self):
         ids = self._selected_ids()
         self.details.set_task(ids[0] if ids else '')
+        self._show_details(bool(ids))
         self.graph.select(ids[:1] or None)
         self._update_actions()
 
@@ -1065,7 +1243,7 @@ class MainWindow(QMainWindow):
             action.setCheckable(True)
             action.setChecked(not header.isSectionHidden(column))
             action.setEnabled(column != COL_NAME)
-            action.toggled.connect(lambda checked, c=column: header.setSectionHidden(c, not checked))
+            action.toggled.connect(lambda checked, c=column: header.choose(c, checked))
         menu.exec(header.mapToGlobal(position))
 
     def _on_sidebar_clicked(self, item):
@@ -1091,10 +1269,12 @@ class MainWindow(QMainWindow):
                 # a starting point. Once it has been dragged, that height is
                 # what comes back.
                 total = max(360, self.vertical_splitter.height())
-                details = min(sizes[2] or int(total * 0.22), int(total * 0.35))
+                details = 0
+                if not self.details.isHidden():
+                    details = min(sizes[2] or int(total * 0.22), int(total * 0.35))
                 graph = int(total * 0.45)
                 self.vertical_splitter.setSizes(
-                    [max(120, total - graph - details), graph, details])
+                    [max(LIST_LEAST, total - graph - details), graph, details])
             self.graph.select(self._selected_ids()[:1] or None)
             if was_hidden:
                 self.graph.push_tasks(self.engine.store)
@@ -1113,6 +1293,15 @@ class MainWindow(QMainWindow):
             self.proxy.set_status(key)
         else:
             self.proxy.set_kind(key)
+        self._filters[which] = key
+        self._name_filter(current.text())
+
+    def _name_filter(self, chosen: str):
+        """The row chosen in the sidebar, or both filters where a status and a type narrow the list."""
+        names = [dict((key, name) for key, name, _ in rows)[self._filters[which]]
+                 for which, rows in (('status', STATUS_FILTERS), ('kind', KIND_FILTERS))
+                 if self._filters[which] != 'all']
+        _say(self.filter_label, ' · '.join(names) or chosen)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1133,6 +1322,7 @@ class MainWindow(QMainWindow):
         # polls slow down while idle, so they cannot supply its one-second clock.
         if self._status_visible:
             self._refresh_status()
+            self.view.new_day()             # "Today" in the list is yesterday after midnight
         if self.settings.show_graph:
             self.graph.push_tasks(self.engine.store)
 
@@ -1146,10 +1336,9 @@ class MainWindow(QMainWindow):
                 active += 1
         total = len(self.engine.store)
         running = sum(counts.get(state, 0) for state in RUNNING_STATES)
-        self.count_label.setText(f'  {total} download(s), {running} active  ')
-        self.engine_label.setText(
-            f'  aria2 {self.engine.aria2_version()} · ready  ' if self.engine.running
-            else '  engine stopped  ')
+        _say(self.count_label, f'  {_downloads(total)}, {running} active  ')
+        _say(self.engine_label, '' if self.engine.running else '  engine stopped  ')
+        self.engine_label.setVisible(not self.engine.running)
         for row in range(self.sidebar.count()):
             item = self.sidebar.item(row)
             data = item.data(Qt.UserRole)
@@ -1223,14 +1412,7 @@ class MainWindow(QMainWindow):
         if mime.hasText():
             links.extend(extract_links(mime.text()))
         if torrents:
-            self._covered_by_add()
-            with _freed(AddDialog(self.settings, self)) as dialog:
-                for path in torrents:
-                    dialog.add_torrent_file(path)
-                if links:
-                    dialog.input.setPlainText('\n'.join(links))
-                if dialog.exec() == QDialog.Accepted:
-                    self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
+            self._add_window(torrents=torrents, typed='\n'.join(links))
         elif links:
             self.open_add_dialog('\n'.join(dict.fromkeys(links)))
         event.acceptProposedAction()
@@ -1245,12 +1427,7 @@ class MainWindow(QMainWindow):
         others = [link for link in links if link not in magnets and link not in torrents]
         self._restore_window()
         if torrents:
-            self._covered_by_add()
-            with _freed(AddDialog(self.settings, self)) as dialog:
-                for path in torrents:
-                    dialog.add_torrent_file(path)
-                if dialog.exec() == QDialog.Accepted:
-                    self._run_requests(dialog.requests, dialog.save_dir, dialog.start_now)
+            self._add_window(torrents=torrents)
         if magnets or others:
             self.open_add_dialog('\n'.join(magnets + others))
 
@@ -1273,6 +1450,9 @@ class MainWindow(QMainWindow):
                 self.view.header().restore(QByteArray.fromBase64(self.settings.header_state.encode('ascii')))
             except Exception:
                 pass
+        if self.settings.details_splitter_state:
+            state = QByteArray.fromBase64(self.settings.details_splitter_state.encode('ascii', 'ignore'))
+            self._details_height = _saved_details(state)
         for value, splitter in ((self.settings.splitter_state, self.splitter),
                                 (self.settings.details_splitter_state, self.vertical_splitter)):
             if value:
@@ -1287,11 +1467,18 @@ class MainWindow(QMainWindow):
         # After the splitter, so a remembered height survives being shown.
         if self.settings.show_graph:
             self.show_graph(True)
+        self._check_torrents()
+        self._name_filter(self.sidebar.currentItem().text())
 
     def _save_layout(self):
         def encode(data: QByteArray) -> str:
             return bytes(data.toBase64()).decode('ascii')
 
+        # Hidden details are saved at their height all the same, so an older Grabbit, which always
+        # shows them, doesn't get them shut.
+        sizes, height = self.vertical_splitter.sizes(), self._details_height
+        if self.details.isHidden() and height and sum(sizes) - sizes[1] > height:
+            self.vertical_splitter.setSizes([sum(sizes) - sizes[1] - height, sizes[1], height])
         self.settings.window_geometry = encode(self.saveGeometry())
         self.settings.window_state = encode(self.saveState())
         self.settings.header_state = encode(self.view.header().remembered())
@@ -1322,7 +1509,7 @@ class MainWindow(QMainWindow):
                 return
         self._closing = True
         self._quit_timer.stop()
-        self._leave_settings_for_close()    # or the layout would be saved with the toolbar put away
+        self._leave_settings_for_close()    # committing what was typed
         # Get off the screen first: everything below is bookkeeping, and a
         # window that lingers while it happens just looks stuck.
         self.hide()
@@ -1358,13 +1545,16 @@ class MainWindow(QMainWindow):
         self._idle_since = None
         self._quit_timer.start()
         if count:
-            downloads = '1 download' if count == 1 else f'{count} downloads'
-            self.tray.notify(APP_NAME, f'Grabbit is finishing {downloads} and will then quit.', 5000)
+            self.tray.notify(APP_NAME, f'Grabbit is finishing {_downloads(count)} and will then quit.', 5000)
 
     def _quit_when_done(self):
         if self._under_way() is not None:
             self._idle_since = None
         elif self._idle_since is None:
             self._idle_since = time.monotonic()
-        elif time.monotonic() - self._idle_since >= IDLE_BEFORE_QUIT:
-            self.quit_app()
+        else:
+            over = time.monotonic() - self._idle_since - IDLE_BEFORE_QUIT
+            # our cards would go with us; not while Windows is signing out
+            busy = self.toasts.busy and not self.signing_out
+            if over >= 0 and (not busy or over >= CARDS_MOST):
+                self.quit_app()

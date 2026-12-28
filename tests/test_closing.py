@@ -88,6 +88,32 @@ class ClosingTest(unittest.TestCase):
         self.assert_quit()
         self.assertEqual(len(self.window.tray.said), 1)
 
+    def cards(self):
+        """Whether a card of ours is up, as the test says."""
+        busy = mock.patch.object(main_window.ToastStack, 'busy', new_callable=mock.PropertyMock, return_value=True)
+        self.addCleanup(busy.stop)
+        return busy.start()
+
+    def test_the_quiet_quit_waits_for_our_cards(self):
+        task = self.add(State.DOWNLOADING)
+        self.window.close()
+        busy = self.cards()
+        task.state = State.COMPLETED
+        run(1800)
+        self.assert_running()
+        busy.return_value = False
+        run(700)
+        self.assert_quit()
+
+    def test_cards_hold_it_only_so_long(self):
+        with mock.patch.object(main_window, 'CARDS_MOST', 0.7):
+            task = self.add(State.DOWNLOADING)
+            self.window.close()
+            self.cards()
+            task.state = State.COMPLETED
+            run(2600)
+        self.assert_quit()
+
     def test_a_short_gap_does_not_quit(self):
         task = self.add(State.DOWNLOADING)
         self.window.close()

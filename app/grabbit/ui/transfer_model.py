@@ -1,12 +1,14 @@
 """Table model, filtering and painting for the transfer list."""
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSortFilterProxyModel, Qt
+from datetime import date, datetime
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSize, QSortFilterProxyModel, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QStyle, QStyledItemDelegate
 
 from ..tasks import (KIND_IMAGE, KIND_MAGNET, KIND_MEDIA, KIND_TORRENT, RUNNING_STATES,
                      State)
-from ..util import human_eta, human_size, human_speed, human_time
+from ..util import human_eta, human_size, human_speed
 from . import icons, theme
 
 SORT_ROLE = Qt.UserRole + 1
@@ -19,6 +21,33 @@ COL_NAME, COL_SIZE, COL_PROGRESS, COL_STATUS, COL_PEERS, COL_DOWN, COL_UP, COL_E
     COL_RATIO, COL_ADDED, COL_PATH = range(11)
 
 HEADERS = ['Name', 'Size', 'Progress', 'Status', 'Peers', 'Down', 'Up', 'ETA', 'Ratio', 'Added', 'Save path']
+
+# English whatever Windows is set to, as the rest of the app is (strftime would follow the locale).
+_DAYS = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')
+_MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+           'November', 'December')
+
+
+def plain_date(ts: float | None, today: date | None = None) -> str:
+    """When something was added, as one would say it: "Today 14:02", "Yesterday 09:10", "14 Nov 2023".
+    Worked out each time it is asked for, so it is right after midnight."""
+    if not ts:
+        return ''
+    when = datetime.fromtimestamp(ts)
+    ago = ((today or date.today()) - when.date()).days
+    if ago in (0, 1):
+        return f"{('Today', 'Yesterday')[ago]} {when:%H:%M}"
+    return f'{when.day} {_MONTHS[when.month - 1][:3]} {when.year}'
+
+
+def full_date(ts: float) -> str:
+    when = datetime.fromtimestamp(ts)
+    return f'{_DAYS[when.weekday()]} {when.day} {_MONTHS[when.month - 1]} {when.year}, {when:%H:%M}'
+
+
+def row_height(metrics) -> int:
+    """38 px with Windows' usual text at 100%, and taller with larger text."""
+    return round(metrics.height() * 38 / 16)
 
 STATE_COLORS = {
     State.DOWNLOADING: '#e64980',
@@ -34,8 +63,9 @@ STATE_COLORS = {
 }
 
 
-def task_icon(task):
-    color = STATE_COLORS.get(task.state, '#8d9299')
+def task_icon(task, color: str | None = None):
+    """color: another than the state's, for a chosen row."""
+    color = color or STATE_COLORS.get(task.state, '#8d9299')
     if task.state == State.ERROR:
         return icons.icon('error', color, 18)
     if task.kind in (KIND_TORRENT, KIND_MAGNET):
@@ -98,6 +128,8 @@ class TransferModel(QAbstractTableModel):
             return task_icon(task)
         if role == Qt.ToolTipRole:
             lines = [task.name or task.source]
+            if column == COL_ADDED and task.added_at:
+                lines.append(f'Added {full_date(task.added_at)}')
             if task.error:
                 lines.append(f'Error: {task.error}')
             if task.save_dir:
@@ -160,7 +192,7 @@ class TransferModel(QAbstractTableModel):
         if column == COL_RATIO:
             return f'{task.ratio:.2f}' if task.is_torrent else ''
         if column == COL_ADDED:
-            return human_time(task.added_at)
+            return plain_date(task.added_at)
         if column == COL_PATH:
             return task.save_dir
         return None
@@ -264,7 +296,14 @@ class TransferFilter(QSortFilterProxyModel):
         return True
 
 
-class ProgressDelegate(QStyledItemDelegate):
+class RowDelegate(QStyledItemDelegate):
+    """Gives the list its row height. TransferView draws the rows itself."""
+
+    def sizeHint(self, option, index):
+        return QSize(super().sizeHint(option, index).width(), row_height(option.fontMetrics))
+
+
+class ProgressDelegate(RowDelegate):
     """Draws the progress column as a small ring filling round in the state's colour, the
     percentage beside it (the user's choice of six, 2026-11-13: a bar filling the row was chunky)."""
 
@@ -281,12 +320,13 @@ class ProgressDelegate(QStyledItemDelegate):
         if source is not None and task_id:
             task = source.engine.store.get(task_id)
             state = task.state if task else None
+        style = QApplication.style()
+        style.drawPrimitive(style.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget)
         self.draw(painter, option, value, state)
 
     def draw(self, painter: QPainter, option, value, state):
-        """The cell, by what it shows: TransferView knows it without asking the model."""
-        style = QApplication.style()
-        style.drawPrimitive(style.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget)
+        """What the cell holds, by what it shows: TransferView knows it without asking the model."""
+        chosen = bool(option.state & QStyle.State_Selected)
         try:
             fraction = max(0.0, min(1.0, float(value)))
         except (TypeError, ValueError):
@@ -299,13 +339,19 @@ class ProgressDelegate(QStyledItemDelegate):
         # from it came out black.
         track = QColor(theme.colors()['bar'])
 
+        color = QColor(STATE_COLORS.get(state, '#e64980'))
+        if chosen:                      # the state's colour is lost on the pink
+            color = option.palette.highlightedText().color()
+            track = QColor(color)
+            track.setAlpha(50)
+
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(track, self.STROKE))
         painter.drawEllipse(ring)
         if fraction > 0:
-            painter.setPen(QPen(QColor(STATE_COLORS.get(state, '#e64980')), self.STROKE, Qt.SolidLine, Qt.RoundCap))
+            painter.setPen(QPen(color, self.STROKE, Qt.SolidLine, Qt.RoundCap))
             painter.drawArc(ring, 90 * 16, -round(360 * 16 * fraction))     # from the top, clockwise
 
         # The percentage within its own cell: drawn to the cell's width past its start, it ran into
@@ -318,7 +364,7 @@ class ProgressDelegate(QStyledItemDelegate):
         if text:
             # On a chosen row, the colour the other cells write in there: the window's own text is light
             # on the pink in dark mode.
-            painter.setPen(QPen(option.palette.highlightedText().color() if option.state & QStyle.State_Selected
+            painter.setPen(QPen(option.palette.highlightedText().color() if chosen
                                 else option.palette.windowText().color()))
             painter.setFont(option.font)
             theme.draw_line(painter, QRectF(left, cell.y(), room, cell.height()), Qt.AlignVCenter | Qt.AlignLeft, text)

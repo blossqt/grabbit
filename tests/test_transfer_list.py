@@ -5,17 +5,17 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import date, datetime
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 WORK = Path(tempfile.mkdtemp(prefix='grabbit-list-'))
 os.environ.update(QT_QPA_PLATFORM='offscreen', SUITE_MOTION='0')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6.QtCore import QItemSelectionModel, QObject, QRect, Qt, Signal  # noqa: E402
-from PySide6.QtGui import QImage, QRegion  # noqa: E402
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QProxyStyle, QStyle, QStyleOptionViewItem,  # noqa: E402
-                               QTreeView)
+from PySide6.QtCore import QItemSelectionModel, QObject, QPoint, QRect, Qt, Signal  # noqa: E402
+from PySide6.QtGui import QColor, QCursor, QImage, QRegion  # noqa: E402
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QWidget  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -25,7 +25,7 @@ paths.set_data_dir(str(WORK))
 
 from grabbit.settings import Settings  # noqa: E402
 from grabbit.tasks import State, Task, TaskStore  # noqa: E402
-from grabbit.ui import main_window, suitesettings, theme  # noqa: E402
+from grabbit.ui import main_window, suitesettings, suitetheme, theme  # noqa: E402
 from grabbit.ui import transfer_model as tm  # noqa: E402
 from grabbit.ui import transfer_view  # noqa: E402
 
@@ -181,90 +181,52 @@ class ModelTest(unittest.TestCase):
         self.assertIsNone(self.model.data(index, tm.SORT_ROLE))
 
 
-class _Told(QProxyStyle):
-    """A style that notes what it is told of each cell."""
-
-    def __init__(self):
-        super().__init__(QApplication.style().name())
-        self.told = []
-
-    def note(self, element, option):
-        cell = QStyleOptionViewItem(option)
-        icon = b'' if cell.icon.isNull() else bytes(cell.icon.pixmap(18, 18).toImage().constBits())
-        self.told.append((element.name, cell.rect.getRect(), cell.state, cell.features, cell.text, cell.displayAlignment,
-                          cell.viewItemPosition, cell.palette.currentColorGroup(), cell.decorationSize.toTuple(),
-                          cell.showDecorationSelected, cell.font.key(), cell.direction, cell.textElideMode,
-                          icon))
-
-    def drawPrimitive(self, element, option, painter, widget=None):
-        if element in (QStyle.PE_PanelItemViewRow, QStyle.PE_PanelItemViewItem):
-            self.note(element, option)
-        super().drawPrimitive(element, option, painter, widget)
-
-    def drawControl(self, element, option, painter, widget=None):
-        if element == QStyle.CE_ItemViewItem:
-            self.note(element, option)
-        super().drawControl(element, option, painter, widget)
-
-
-class _List(transfer_view.TransferView):
-    plainly = False         # its rows drawn by QTreeView itself
-
-    def drawRow(self, painter, option, index):
-        (QTreeView if self.plainly else transfer_view.TransferView).drawRow(self, painter, option, index)
+def bits(image) -> bytes:
+    """(Of an image passed in, which so lives while its bytes are read.)"""
+    return bytes(image.constBits())
 
 
 class RowTest(unittest.TestCase):
-    """TransferView draws its rows itself, a cell at a time: the style must be told just what QTreeView tells it."""
+    """TransferView draws its rows itself, and keeps them as pictures while the flower moves."""
 
     def setUp(self):
         self.engine = _Engine()
         self.engine.store.get('date').name = 'two\nlines'
-        self.engine.store.get('none').error = 'it broke\nin two places'
         self.model = tm.TransferModel(self.engine)
         self.proxy = tm.TransferFilter()
         self.proxy.setSourceModel(self.model)
-        self.view = view = _List(self.engine.store)
-        self.style = _Told()
-        view.setStyle(self.style)
+        self.view = view = transfer_view.TransferView(self.engine.store)
         view.setModel(self.proxy)
         view.setRootIsDecorated(False)
         view.setUniformRowHeights(True)
         view.setAlternatingRowColors(True)
         view.setSelectionBehavior(QAbstractItemView.SelectRows)
         view.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.delegate = tm.ProgressDelegate()
-        view.setItemDelegateForColumn(tm.COL_PROGRESS, self.delegate)
+        view.setItemDelegateForColumn(tm.COL_PROGRESS, tm.ProgressDelegate(view))
         view.header().setSectionsMovable(True)
+        view.setAttribute(Qt.WA_TranslucentBackground)
+        # No ground, as on glass: Qt smooths words on a solid one otherwise.
+        view.viewport().setAutoFillBackground(False)
+        view.viewport().setAttribute(Qt.WA_NoSystemBackground)
         view.resize(1100, 300)
         view.show()
         app.processEvents()
         self.addCleanup(view.deleteLater)
 
-    def told(self, region, plainly) -> tuple:
-        """What the style is told as that much of the list is painted, but for what shows nothing: no shade
-        for every other row, no words, or no width. And the picture that makes."""
-        self.style.told = []
-        self.view.plainly = plainly
-        image = QImage(self.view.size(), QImage.Format_ARGB32_Premultiplied)
+    def picture(self, kept, region=None):
+        """The list as painted, its rows kept (as under a moving flower) or painted afresh."""
+        view = self.view
+        flower = MagicMock()
+        flower.moving.return_value = True
+        view.flower = flower if kept else None
+        image = QImage(view.viewport().size(), QImage.Format_ARGB32_Premultiplied)
         image.fill(0)
-        self.view.viewport().render(image, sourceRegion=region)
-        shown = []
-        for call in self.style.told:
-            element, (left, top, width, height), state, features, text = call[:5]
-            if element == 'PE_PanelItemViewRow':
-                seen = features & QStyleOptionViewItem.Alternate
-            else:
-                seen = text or call[-1] or state & QStyle.State_Selected
-            if width and seen and region.intersects(QRect(left, top, width, height)):
-                shown.append(call)
-        return shown, bytes(image.constBits())
+        view.viewport().render(image, sourceRegion=region or QRegion(view.viewport().rect()))
+        return image
 
-    def test_the_style_is_told_the_same_as_by_qt(self):
+    def test_kept_rows_are_painted_as_ever(self):
         view, header = self.view, self.view.header()
-        whole = QRegion(view.viewport().rect())
-        squares = QRegion(600, 0, 40, 9) + QRegion(700, 30, 9, 40) + QRegion(20, 60, 9, 9)
-        select = QItemSelectionModel.Select | QItemSelectionModel.Rows
+        squares = QRegion(600, 0, 40, 9) + QRegion(300, 40, 9, 40) + QRegion(20, 80, 30, 30)
 
         def hide():
             header.setSectionHidden(tm.COL_PATH, True)
@@ -276,22 +238,55 @@ class RowTest(unittest.TestCase):
         def choose():
             view.setFocus()
             view.setCurrentIndex(self.proxy.index(1, 4))
-            view.selectionModel().select(self.proxy.index(3, 0), select)
+            view.selectionModel().select(self.proxy.index(3, 0),
+                                         QItemSelectionModel.Select | QItemSelectionModel.Rows)
 
         def leave():                                # the current row, no longer chosen
             view.selectionModel().clearSelection()
 
-        for change in (lambda: None, hide, move, choose, leave):
+        def point():                                # the pointer on a row
+            view.viewport().setAttribute(Qt.WA_UnderMouse)
+            QCursor.setPos(view.viewport().mapToGlobal(view.visualRect(self.proxy.index(2, 0)).center()))
+
+        for change in (lambda: None, hide, move, choose, leave, point):
             change()
             app.processEvents()
-            for region in (whole, squares):
-                with self.subTest(change.__name__, whole=region == whole):
-                    ours, picture = self.told(region, False)
-                    qts, wanted = self.told(region, True)
-                    self.assertTrue(qts)
-                    self.assertEqual([call[:7] for call in ours], [call[:7] for call in qts])
-                    self.assertEqual(ours, qts)
-                    self.assertEqual(picture, wanted)
+            for region in (None, squares):
+                with self.subTest(change.__name__, whole=region is None):
+                    wanted = self.picture(False, region)
+                    self.picture(True, region)
+                    self.assertTrue(view._kept)
+                    self.assertEqual(bits(self.picture(True, region)), bits(wanted))
+
+    def test_rows_are_roomy_with_no_stripes(self):
+        view = self.view
+        self.assertEqual(view.rowHeight(self.proxy.index(0, 0)), tm.row_height(view.fontMetrics()))
+        self.assertGreater(tm.row_height(view.fontMetrics()), 2 * view.fontMetrics().height())
+        self.assertFalse(view.alternatingRowColors())
+
+    def test_the_chosen_row_is_one_rounded_pink_shape(self):
+        view = self.view
+        view.selectionModel().select(self.proxy.index(1, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        image = self.picture(False)
+        row = view.visualRect(self.proxy.index(1, 0))
+        pink = QColor(suitetheme.colors().selected).rgb()
+        for x in (20, 400, 700):
+            self.assertEqual(image.pixelColor(x, row.top() + 4).rgb(), pink)
+        self.assertNotEqual(image.pixelColor(4, row.top() + 2).rgb(), pink, 'the corner is rounded')
+        other = view.visualRect(self.proxy.index(2, 0))
+        self.assertNotEqual(image.pixelColor(400, other.top() + 4).rgb(), pink)
+
+    def test_dates_are_painted_again_after_midnight(self):
+        view = self.view
+        self.picture(False)
+        view.new_day()                              # the same day: nothing to do
+        view._day = date(2000, 1, 1)
+        with patch.object(view.viewport(), 'update') as update:
+            view.new_day()
+            update.assert_called_once_with()
+            update.reset_mock()
+            self.picture(False, QRegion(0, 0, 9, 9))
+            update.assert_called_once_with()        # a small square found it out: all of it, then
 
     def test_a_repaint_beside_the_columns_keeps_no_empty_rows(self):
         """With the header's edge held, narrowed, the flower moves in the room it leaves."""
@@ -299,23 +294,32 @@ class RowTest(unittest.TestCase):
         view.header().setStretchLastSection(False)
         for column in range(view.header().count()):
             view.setColumnWidth(column, 60)
-        view.flower = MagicMock()
-        view.flower.moving.return_value = True
-        view.window().setAttribute(Qt.WA_TranslucentBackground)
         beside = QRect(view.header().length() + 20, 0, 200, 200)
         self.assertLess(beside.right(), view.viewport().width())
-
-        def draw(rect):
-            image = QImage(view.viewport().size(), QImage.Format_ARGB32_Premultiplied)
-            image.fill(0)
-            view.viewport().render(image, sourceRegion=QRegion(rect))
-            return bytes(image.constBits())
-        wanted = draw(view.viewport().rect())
+        wanted = bits(self.picture(True))
         view._kept.clear()
-        draw(beside)
+        self.picture(True, QRegion(beside))
         self.assertFalse(view._kept)
-        self.assertEqual(draw(view.viewport().rect()), wanted)
+        self.assertEqual(bits(self.picture(True)), wanted)
         self.assertTrue(view._kept)
+
+
+class DateTest(unittest.TestCase):
+    def test_added_is_said_in_plain_words(self):
+        today = date(2026, 3, 1)
+        at = lambda *when: datetime(*when).timestamp()
+        self.assertEqual(tm.plain_date(at(2026, 3, 1, 14, 2), today), 'Today 14:02')
+        self.assertEqual(tm.plain_date(at(2026, 2, 28, 9, 10), today), 'Yesterday 09:10')
+        self.assertEqual(tm.plain_date(at(2026, 2, 27, 23, 59), today), '27 Feb 2026')
+        self.assertEqual(tm.plain_date(at(2023, 11, 14, 8, 0), today), '14 Nov 2023')
+        self.assertEqual(tm.plain_date(None), '')
+        self.assertEqual(tm.full_date(at(2023, 11, 14, 8, 5)), 'Tuesday 14 November 2023, 08:05')
+
+    def test_the_tooltip_has_the_full_date(self):
+        model = tm.TransferModel(_Engine())
+        added = model.index(0, tm.COL_ADDED)
+        self.assertIn(f'Added {tm.full_date(1_700_000_003.5)}', added.data(Qt.ToolTipRole))
+        self.assertNotIn('Added', model.index(0, 0).data(Qt.ToolTipRole))
 
 
 class RefreshTest(unittest.TestCase):
@@ -376,8 +380,8 @@ class RefreshTest(unittest.TestCase):
         window.show()
         self.assertEqual(self.shown(), {'all': 5, 'downloading': 1, 'seeding': 1, 'completed': 1, 'paused': 1,
                                         'active': 4, 'inactive': 1, 'error': 1})
-        self.assertEqual(window.count_label.text().strip(), '5 download(s), 2 active')
-        self.assertIn('1.37.0', window.engine_label.text())
+        self.assertEqual(window.count_label.text().strip(), '5 downloads, 2 active')
+        self.assertEqual(window.engine_label.text(), '', 'nothing to say while the engine runs')
         self.choose('apple')
         task = self.engine.store.get('apple')
         for number, (hide, show) in enumerate(((window.hide, window._restore_window),
@@ -390,7 +394,7 @@ class RefreshTest(unittest.TestCase):
             show()
             self.assertEqual(self.shown()['all'], 6 + number)
             self.assertEqual(self.shown()['active'], 5)
-            self.assertEqual(window.count_label.text().strip(), f'{6 + number} download(s), 2 active')
+            self.assertEqual(window.count_label.text().strip(), f'{6 + number} downloads, 2 active')
             self.assertEqual(window.details._fields['Name'].text(), f'renamed {number}')
             self.assertEqual(window.details._fields['Speed'].text(), f'{10 + number} B/s')
         self.engine.running = False

@@ -350,10 +350,8 @@ def main():
     # and build/selfupdate_check.py the installing.
     from PySide6.QtCore import QTimer
     from grabbit import selfupdate, updates
-    menus = {a.text(): a.menu() for a in window.menuBar().actions()}
-    report('File and Help can both check for updates',
-           window.action_check_updates in menus['&File'].actions()
-           and window.action_check_updates in menus['&Help'].actions())
+    report('the more menu can check for updates',
+           window.action_check_updates in window.more_menu.actions())
     report('and the window asked by itself the moment it opened', launched == ['windows'],
            f'{len(launched)} check(s)')
 
@@ -371,7 +369,7 @@ def main():
         asked.append(title)
         return buttons.index('Later')
 
-    main_window.choose = answer_later
+    main_window._choose_or_leave = answer_later
     window._on_update_checked(newer, False)
     report('a check that finds one asks before updating', asked and '9.0.0' in asked[0],
            asked[0] if asked else 'never asked')

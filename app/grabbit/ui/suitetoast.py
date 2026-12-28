@@ -15,9 +15,11 @@ same way.
 from __future__ import annotations
 
 import ctypes
+import re
 from collections.abc import Callable
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
+import shiboken6
+from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -30,9 +32,13 @@ WIDTH = 340
 HEIGHT = 74
 LINGER = 5000       # ms a card stays up (not counting while hovered); twice that with an error or a button
 MOST = 4            # cards at once: a fifth sends the oldest away
-HELD_MOST = 6       # kept back during a full-screen game, at most (the latest)
+# After a full-screen game, of what was kept back:
+NEWS_MOST = 3       # the newest of the plain news shown as cards
+ACTING_MOST = 8     # the newest with a button, a click or an error shown as cards: more would leave the screen
 MARGIN = 8          # from the screen's edges
 BOX = 420           # a question box's width
+NAME_MOST = 160     # a longer run with no space in a question box is cut in its middle
+NAME_WIDE = 300     # px: a run wider than this may be broken anywhere
 WINDOW_NAME = 'Suite message'       # every app's cards, so one app's go above another's
 
 
@@ -61,6 +67,7 @@ class Toast(QWidget):
         self._hover = ''
         self._leaving = False
         self.depth = 0              # in the stack: 0 in front, or how many are in front of it, folded
+        self.waits = False          # news kept back during a game: its time runs only once it is in front
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.close_toast)
@@ -70,6 +77,13 @@ class Toast(QWidget):
     def _linger(self) -> None:
         if self.fraction is None and not self._leaving:
             self._timer.start(LINGER * (2 if self.error or self.action else 1))
+
+    def hold(self, folded: bool) -> None:
+        """For a card that waits: its time stops while it is behind others, and starts again in front."""
+        if folded:
+            self._timer.stop()
+        elif not self._timer.isActive():
+            self._linger()
 
     def _say_aloud(self) -> None:
         self.setAccessibleName(f'{self.title}. {self.detail}' if self.detail else self.title)
@@ -222,15 +236,21 @@ def _two_rows(text: str, metrics: QFontMetrics, width: int) -> list[str]:
         while cut > 1 and metrics.horizontalAdvance(text[:cut]) > width:
             cut -= 1
         first, words = text[:cut], [text[cut:]]
-    return [first] + ([metrics.elidedText(' '.join(words), Qt.ElideRight, width)] if words else [])
+    rest = ' '.join(words)
+    cut = Qt.ElideRight if ' ' in rest else Qt.ElideMiddle      # a long name keeps its ending
+    return [first] + ([metrics.elidedText(rest, cut, width)] if words else [])
 
 
-class ToastStack:
+class ToastStack(QObject):
     """Keeps an app's cards stacked upwards from the bottom-right corner, above any other app's."""
 
+    idle = Signal()             # busy no more: the last card has gone, and none is held back
+
     def __init__(self, logo: QPixmap | None = None):
+        super().__init__()
         self.logo = logo
         self._toasts: list[Toast] = []
+        self._up: set[Toast] = set()            # the same, and those still fading away
         self._held: list[tuple] = []
         self._base = 0                  # px above the corner: over another app's cards
         self._spread = False
@@ -240,10 +260,17 @@ class ToastStack:
         self._fold.timeout.connect(lambda: self._spread_out(False))
         self._watching = False
 
+    @property
+    def busy(self) -> bool:
+        """Whether a card is up, or news is held back to be shown."""
+        return bool(self._up or self._held)
+
     def show(self, title: str, detail: str = '', error: bool = False,
              action: tuple[str, Callable[[], None]] | None = None, logo: QPixmap | None = None,
-             clicked: Callable[[], None] | None = None) -> Toast:
-        return self.add(Toast(title, detail, error, action, logo if logo is not None else self.logo, clicked))
+             clicked: Callable[[], None] | None = None, waits: bool = False) -> Toast:
+        toast = Toast(title, detail, error, action, logo if logo is not None else self.logo, clicked)
+        toast.waits = waits
+        return self.add(toast)
 
     def later(self, title: str, detail: str = '', **more) -> Toast | None:
         """The same, for news nobody asked for just now: kept back while a full-screen game is in
@@ -253,19 +280,27 @@ class ToastStack:
         if not self._watching:
             self._watching = True
             theme.on_game(self._game_changed)
-        self._held = (self._held + [(title, detail, more)])[-HELD_MOST:]
+        self._held.append((title, detail, more))
         return None
 
     def _game_changed(self, quiet: bool) -> None:
-        if quiet:
+        """A game was left: what has a button, a click or an error, and the newest of the rest, as
+        cards; one card more says how many others there were, and what they said."""
+        if quiet or not self._held:
             return
         held, self._held = self._held, []
-        if len(held) <= MOST:
-            for title, detail, more in held:
-                self.show(title, detail, **more)
-        else:
-            lines = ', '.join(title for title, _, _ in held)
-            self.show(f'{len(held)} messages while you played', lines)
+        acting = [n for n, (_, _, more) in enumerate(held)
+                  if more.get('action') or more.get('clicked') or more.get('error')]
+        news = [n for n in range(len(held)) if n not in acting]
+        cards = set(acting[-ACTING_MOST:] + news[-NEWS_MOST:])
+        rest = [held[n] for n in range(len(held)) if n not in cards]
+        if rest:                                            # first, so it is behind the others
+            words = '; '.join(f'{title}: {detail}' if detail else title for title, detail, _ in reversed(rest))
+            self.show(f'and {len(rest)} more while you played', words, waits=True,
+                      error=any(more.get('error') for _, _, more in rest))
+        for n in sorted(cards):
+            title, detail, more = held[n]
+            self.show(title, detail, waits=True, **more)
 
     def add(self, toast: Toast) -> Toast:
         """A card of the app's own kind."""
@@ -274,7 +309,9 @@ class ToastStack:
         toast.closed.connect(self._closed)
         toast.hovered.connect(self._hovered)
         self._toasts.append(toast)
-        for old in [t for t in self._toasts if t.fraction is None][:max(0, len(self._toasts) - MOST)]:
+        self._up.add(toast)
+        counted = [t for t in self._toasts if not t.waits]        # those from a game all stay
+        for old in [t for t in counted if t.fraction is None][:max(0, len(counted) - MOST)]:
             # Out of the stack at once: it only starts fading here, and while it was still counted
             # this went round for ever - Keytap hung at a fifth card (until 2026-10-26). One with a
             # job still going stays.
@@ -288,7 +325,10 @@ class ToastStack:
     def _closed(self, toast: Toast) -> None:
         if toast in self._toasts:
             self._toasts.remove(toast)
+        self._up.discard(toast)
         self._reflow()
+        if not self.busy:
+            self.idle.emit()
 
     def _hovered(self, on: bool) -> None:
         if on:
@@ -306,6 +346,9 @@ class ToastStack:
         area = QGuiApplication.primaryScreen().availableGeometry()
         suitesettings.stack_toasts(self._toasts, QPoint(area.right() - MARGIN, area.bottom() - MARGIN - self._base),
                                    SHADOW, self._spread)
+        for toast in self._toasts:
+            if toast.waits:
+                toast.hold(self._spread or toast.depth > 0)
 
     def titles(self) -> list[str]:
         return [toast.title for toast in self._toasts]
@@ -348,6 +391,37 @@ def _others_above() -> int:
 
 # --------------------------------------------------------------------------- questions
 
+def _breakable(text: str, font: QFont) -> str:
+    """For a question box: a run with no space too wide for its line (a file's name) may break
+    anywhere, so its ending shows; one over NAME_MOST characters is cut in its middle first."""
+    metrics = QFontMetrics(font)
+
+    def fit(found) -> str:
+        run = found.group()
+        if len(run) > NAME_MOST:
+            run = f'{run[:NAME_MOST // 2]}…{run[1 - NAME_MOST // 2:]}'
+        return '\u200b'.join(run) if metrics.horizontalAdvance(run) > NAME_WIDE else run
+
+    return re.sub(r'\S+', fit, text)
+
+
+class _Words(QLabel):
+    """A question's words. What is drawn may hold places to break a long name; text() is as given."""
+
+    def __init__(self, text: str, font: QFont):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)            # a file's or a login's name is never markup
+        self.setFont(font)
+        self.setWordWrap(True)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._given = text
+        self.setText(_breakable(text, font))
+        self.setAccessibleName(text)
+
+    def text(self) -> str:
+        return self._given
+
+
 class Question(QDialog):
     """A question, or something that has to be read, in the suite's look: a title, a few words, and
     its buttons at the right, the one that goes ahead last."""
@@ -360,7 +434,7 @@ class Question(QDialog):
         theme.frost(self)
         theme.restyle(self, theme.card_style)
         self.setWindowTitle(QGuiApplication.applicationDisplayName() or title)
-        self.setWindowModality(Qt.WindowModal if parent is not None else Qt.ApplicationModal)
+        self.setWindowModality(Qt.ApplicationModal)             # nothing else is used until it is answered
         self.setFont(theme.font(suitesettings.BODY))
         self.answer = self._safe = safe
         column = QVBoxLayout(self)
@@ -369,15 +443,11 @@ class Question(QDialog):
         head = suitesettings.heading(title, theme.TYPE['heading'])
         head.setTextFormat(Qt.PlainText)
         head.setWordWrap(True)
+        head.setText(_breakable(title, head.font()))
+        head.setAccessibleName(title)
         column.addWidget(head)
         if text:
-            words = QLabel()
-            words.setTextFormat(Qt.PlainText)           # a file's or a login's name is never markup
-            words.setText(text)
-            words.setFont(theme.font(suitesettings.BODY))
-            words.setWordWrap(True)
-            words.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            column.addWidget(words)
+            column.addWidget(_Words(text, theme.font(suitesettings.BODY)))
         if extra is not None:
             column.addWidget(extra)
         column.addSpacing(8)
@@ -388,7 +458,7 @@ class Question(QDialog):
         for index, name in enumerate(buttons):
             button = QPushButton(name)
             button.setCursor(Qt.PointingHandCursor)
-            button.setAutoDefault(index == safe)
+            button.setAutoDefault(True)                 # Enter presses the one Tab is on
             if index == primary % len(buttons):
                 button.setProperty('role', 'primary')
             button.clicked.connect(lambda _=False, i=index: self._chosen(i))
@@ -416,6 +486,8 @@ def choose(parent: QWidget | None, title: str, text: str, buttons: list[str], pr
     """Which of the buttons was pressed; the safe one if the box was closed."""
     box = Question(parent, title, text, buttons, primary, safe, extra)
     box.exec()
+    if not shiboken6.isValid(box):              # its window was destroyed under it, and it with that
+        return safe
     if extra is not None:
         extra.setParent(None)                   # the caller reads it after the box has gone
     box.deleteLater()
@@ -423,7 +495,8 @@ def choose(parent: QWidget | None, title: str, text: str, buttons: list[str], pr
 
 
 def ask(parent: QWidget | None, title: str, text: str, yes: str, no: str = 'Cancel', extra: QWidget | None = None) -> bool:
-    """Whether to go ahead. The buttons say what they do ("Delete", not "Yes"); Enter and Esc don't."""
+    """Whether to go ahead. The buttons say what they do ("Delete", not "Yes"). Esc doesn't go
+    ahead, nor does Enter unless Tab has put the keyboard on that button."""
     return choose(parent, title, text, [no, yes], extra=extra) == 1
 
 

@@ -12,7 +12,7 @@ from test_blossom import WORK, _Engine, _Tray, app, run
 
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialogButtonBox, QLabel, QPushButton, QToolBar
+from PySide6.QtWidgets import QDialogButtonBox, QLabel, QPushButton
 
 from grabbit import APP_NAME, APP_VERSION, paths
 from grabbit.engine import Engine
@@ -57,20 +57,24 @@ class SettingsPageTest(unittest.TestCase):
         self.assertIs(self.window.body.currentWidget(), self.window.splitter)
         self.assertEqual(self.window.body.count(), 1)
         self.assertTrue(self.window.view.isVisible())
-        self.assertTrue(self.window.toolbar.isVisible())
         run(20)
-        self.assertEqual([bar.windowTitle() for bar in self.window.findChildren(QToolBar)], ['Main'])
+        self.assertTrue(self.window.search.isVisible())
+        self.assertTrue(self.window.bar.settings_button.isVisible())
+        self.assertFalse(self.window.bar.back_button.isVisible())
 
     def test_it_opens_inside_the_window(self):
         windows = {w for w in app.topLevelWidgets() if w.isVisible()}
-        height, top = self.window.toolbar.height(), self.window.body.y()
+        height, top = self.window.top.height(), self.window.body.y()
         page = self.open()
         self.assertEqual({w for w in app.topLevelWidgets() if w.isVisible()}, windows)
         self.assertIs(page.window(), self.window)
         self.assertIs(self.window.body.currentWidget(), page)
         self.assertTrue(page.isVisible())
-        self.assertFalse(self.window.toolbar.isVisible())
-        self.assertEqual(self.window.back_bar.height(), height)
+        for widget in (self.window.search, self.window.add_button, self.window.more_button,
+                       self.window.bar.settings_button):
+            self.assertFalse(widget.isVisible())
+        self.assertTrue(self.window.bar.back_button.isVisible())
+        self.assertEqual(self.window.top.height(), height)
         self.assertEqual(self.window.body.y(), top, 'no jump')
         self.assertIs(app.focusWidget(), page.nav)
         self.assertEqual(self.window.size().toTuple(), (1180, 720))
@@ -127,7 +131,7 @@ class SettingsPageTest(unittest.TestCase):
 
     def test_every_way_of_leaving_keeps_what_was_typed(self):
         def back():
-            self.window.back_bar.actions()[0].trigger()
+            self.window.bar.back_button.click()
 
         def escape():
             self.press(Qt.Key_Escape)
@@ -233,7 +237,7 @@ class SettingsPageTest(unittest.TestCase):
 
     def test_a_save_that_fails_on_leaving_keeps_the_page(self):
         def back():
-            self.window.back_bar.actions()[0].trigger()
+            self.window.bar.back_button.click()
 
         for leave in (back, lambda: self.press(Qt.Key_Escape)):
             page = self.open()
@@ -275,9 +279,9 @@ class SettingsPageTest(unittest.TestCase):
         # as a tick of the engine's would
         self.engine.tasks_updated.emit(['t0'])
         for action in (self.window.action_resume, self.window.action_pause, self.window.action_remove,
-                       self.window.action_open_folder, self.window.action_settings, self.window.action_graph):
+                       self.window.action_open_folder, self.window.action_settings, self.window.action_graph,
+                       self.window.action_find):
             self.assertFalse(action.isEnabled(), action.text())
-        self.assertIsNone(self.window.createPopupMenu())
         page.enable_dht.setFocus()
         view.clearSelection()
         for key, modifiers in ((Qt.Key_Delete, Qt.NoModifier), (Qt.Key_Delete, Qt.ShiftModifier),
@@ -299,12 +303,7 @@ class SettingsPageTest(unittest.TestCase):
         with mock.patch.object(main_window.QApplication, 'quit'):
             self.window.quit_app()
         self.assertIsNone(self.window.settings_page)
-        self.assertFalse(self.window.toolbar.isHidden())
-        saved = QByteArray.fromBase64(self.settings.window_state.encode())
-        self.assertEqual(saved, state)
-        self.window.toolbar.hide()
-        self.assertTrue(self.window.restoreState(saved))
-        self.assertFalse(self.window.toolbar.isHidden())
+        self.assertEqual(QByteArray.fromBase64(self.settings.window_state.encode()), state)
 
     def test_a_small_window_gets_its_size_back(self):
         self.window.resize(100, 100)

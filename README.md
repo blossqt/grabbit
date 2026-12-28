@@ -65,6 +65,11 @@ video and audio tracks (most of YouTube), FFmpeg joins them as they play.
 mpv, VLC, PotPlayer and MPC are started directly and told to start paused;
 anything else gets a one-line playlist opened with your default player.
 
+Along the top are the search box (Ctrl+F), **Add link** (its arrow adds a torrent
+file), the **⋯** menu and Settings. Resume, pause, remove and open folder sit over
+the list, and the details open once a download is chosen. There is no menu bar;
+Ctrl+/ lists the shortcuts.
+
 The transfer list has the usual qBittorrent furniture: status and type filters
 with counts, sortable columns, progress bars, speed and ETA, per-download
 details (files, peers, trackers, log), speed limits you can click in the status
@@ -74,7 +79,8 @@ Settings save as you change them. BitTorrent and Advanced settings apply the
 next time Grabbit starts.
 
 Closing the window quits Grabbit once the downloads under way are done; opening
-it again before then keeps it running. With "Keep running in the tray when
+it again before then keeps it running (that quiet quit also waits, for up to half
+a minute, while one of Grabbit's own cards is up). With "Keep running in the tray when
 closed" on, or when Grabbit was started in the background, it stays in the tray.
 Quit Grabbit in the tray menu quits at once.
 
@@ -231,8 +237,9 @@ everything in it. The desktop also asks whether to
 update then. While Hanami is running with Grabbit in it, an automatic look says
 nothing beyond the banner, as Hanami announces updates and installs them once
 Grabbit is closed.
-**Later** puts that version off until the app next starts.
-**Help › Check for updates** asks straight away; on the phone, **Settings ›
+**Later** puts that version off until the app next starts (closing the question
+without choosing does not).
+**⋯ › Check for updates…** asks straight away; on the phone, **Settings ›
 Check for updates**, or touch the version line at the bottom. **Settings ›
 Interface** on the desktop, and **Check by itself** on the phone, turn the
 automatic checks off.

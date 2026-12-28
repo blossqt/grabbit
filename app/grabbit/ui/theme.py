@@ -10,12 +10,56 @@ deep rose (ON_ACCENT), and lines and icons drawn in it use ink().
 """
 
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from .suitetheme import *  # noqa: F401,F403 - the suite's look, used as theme.<name>
-from .suitetheme import ACCENT, ON_ACCENT, app_mode, glass_on, ink, is_dark, panel_css
+from . import suitetheme
+from .suitetheme import ACCENT, ON_ACCENT, app_mode, colors as suite_colors, glass_on, ink, is_dark, panel_css, primary_ink
+
+_marked = WeakKeyDictionary()        # buttons with a line icon: (its name, size, weight)
+
+
+def mark(button, glyph: str, size: int = 16, weight: float = 1.7) -> None:
+    """Give a button its icon in the colour of its words, and again whenever light or dark changes: a
+    main button's words are white in light and deep rose in dark."""
+    _marked[button] = (glyph, size, weight)
+    _draw_mark(button)
+
+
+def _draw_mark(button) -> None:
+    from . import icons
+    glyph, size, weight = _marked[button]
+    colour = primary_ink() if button.property('role') == 'primary' else suite_colors().text
+    button.setIcon(_chevron(colour, size, weight) if glyph == 'chevron' else icons.icon(glyph, colour, size, weight))
+
+
+def _chevron(colour: QColor, size: int, weight: float) -> QIcon:
+    """A menu button's small downward point, which the suite's icons don't have."""
+    pixmap = QPixmap(size * 3, size * 3)
+    pixmap.setDevicePixelRatio(3)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.scale(size / 24, size / 24)         # in the icons' 24 units
+    painter.setPen(QPen(QColor(colour), weight, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.drawPolyline([QPointF(6, 9), QPointF(12, 15), QPointF(18, 9)])
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _draw_marks() -> None:
+    for button in list(_marked):
+        try:
+            _draw_mark(button)
+        except RuntimeError:            # gone
+            _marked.pop(button, None)
+
+
+suitetheme.on_restyle(_draw_marks)
 
 BLOSSOM = str(Path(__file__).with_name('blossom.bloom'))     # the windows' flower (made in Hanami's build/blossoms)
 
@@ -30,7 +74,7 @@ _LIGHT = {
 
 
 # On glass (suitetheme.frost), the window's own colour is the suite's veil, painted under it, so
-# the style sheet leaves it see-through: the menu, toolbar and status bar sit on the clear glass.
+# the style sheet leaves it see-through: the top bar and status bar sit on the clear glass.
 # What is read - the sidebar, the list, the details, boxes - sits on solid ground, as the suite's
 # panels (suitetheme.panel_css): at 6-25% white the list was text over whatever lay behind the
 # window (2026-11-13, the user: "grabbit is still pretty bad"). Alternate rows are a faint shade
@@ -92,12 +136,6 @@ def _apply_dark_palette(app: QApplication):
 def stylesheet() -> str:
     c = colors()
     return f"""
-    QToolBar {{ border: 0; padding: 4px 6px; spacing: 2px; background: {c['window']}; }}
-    QToolBar QToolButton {{ padding: 5px 9px; border-radius: 6px; }}
-    QToolBar QToolButton:hover {{ background: {c['hover']}; }}
-    QToolBar QToolButton:pressed {{ background: {c['bar']}; }}
-    QToolBar QToolButton:disabled {{ color: {c['dim']}; }}
-
     #Sidebar {{ background: {c['window']}; border: 0; outline: 0; padding: 6px 4px; }}
 
     #SidebarHeader {{ color: {c['dim']}; font-size: 9pt; font-weight: 600;
@@ -123,6 +161,15 @@ def stylesheet() -> str:
     QTabBar::tab {{ padding: 6px 12px; border: 0; margin-right: 2px; border-radius: 6px; }}
     QTabBar::tab:selected {{ background: {c['hover']}; }}
     QScrollArea {{ border: 0; }}
+    QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
+    QScrollBar::handle:vertical {{ background: {c['border']}; border-radius: 3px; min-height: 24px; }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+    QScrollBar:horizontal {{ background: transparent; height: 8px; margin: 2px; }}
+    QScrollBar::handle:horizontal {{ background: {c['border']}; border-radius: 3px; min-width: 24px; }}
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
+    QAbstractScrollArea::corner {{ background: transparent; border: 0; }}
     """ + _panels()
 
 

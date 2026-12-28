@@ -11,12 +11,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QMouseEvent, QStandardItemModel  # noqa: E402
 from PySide6.QtCore import QEvent, QPointF  # noqa: E402
-from PySide6.QtWidgets import QApplication, QTreeView, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QHeaderView, QTreeView, QWidget  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
 from grabbit.ui import suitesettings, suitetheme, theme  # noqa: E402
 from grabbit.ui.columns import FittingHeader  # noqa: E402
+from grabbit.ui.transfer_model import (COL_ADDED, COL_PATH, COL_PEERS, COL_RATIO, COL_SIZE, COL_UP,  # noqa: E402
+                                       HEADERS)
 
 theme.install(app)
 LABELS = ['Name', 'Size', 'Progress', 'Status', 'Added', 'Save path']
@@ -144,6 +146,80 @@ class Fit(unittest.TestCase):
         click(self.header, 2)
         self.assertLess(self.header._tight(4), tight_sorted + 1)
         self.assertGreater(self.header._tight(2), self.header.fontMetrics().horizontalAdvance('Progress') + 12)
+
+
+class Choices(unittest.TestCase):
+    """Peers, Up and Ratio only while there is a torrent, unless the person chose otherwise."""
+
+    def make(self):
+        model = QStandardItemModel(0, len(HEADERS))
+        model.setHorizontalHeaderLabels(HEADERS)
+        view = QTreeView()
+        header = FittingHeader(view, 0, LEAST)
+        view.setHeader(header)
+        view.setModel(model)
+        header.setSectionHidden(COL_PATH, True)         # as the main window has it
+        header.set_widths({column: 90 for column in range(len(HEADERS))})
+        view.resize(1400, 300)
+        view.show()
+        app.processEvents()
+        self.addCleanup(view.close)
+        return header
+
+    def shown(self, header):
+        return [label for column, label in enumerate(HEADERS) if not header.isSectionHidden(column)]
+
+    USUAL = ['Name', 'Size', 'Progress', 'Status', 'Down', 'ETA', 'Added']
+    TORRENT = ['Name', 'Size', 'Progress', 'Status', 'Peers', 'Down', 'Up', 'ETA', 'Ratio', 'Added']
+
+    def test_torrent_columns_come_and_go_with_torrents(self):
+        header = self.make()
+        self.assertEqual(self.shown(header), self.USUAL)
+        header.set_torrents(True)
+        self.assertEqual(self.shown(header), self.TORRENT)
+        self.assertEqual(total(header), header.parentWidget().viewport().width())
+        header.set_torrents(False)
+        self.assertEqual(self.shown(header), self.USUAL)
+
+    def test_a_choice_wins_and_is_remembered(self):
+        header = self.make()
+        header.choose(COL_UP, True)
+        header.choose(COL_PEERS, False)
+        header.choose(COL_SIZE, False)
+        header.set_torrents(True)
+        wanted = ['Name', 'Progress', 'Status', 'Down', 'Up', 'ETA', 'Ratio', 'Added']
+        self.assertEqual(self.shown(header), wanted)
+        state = header.remembered()
+        self.assertEqual(self.shown(header), wanted, 'saving changes nothing shown')
+        other = self.make()
+        other.restore(state)
+        other.set_torrents(True)
+        self.assertEqual(self.shown(other), wanted)
+        other.set_torrents(False)
+        self.assertEqual(self.shown(other), ['Name', 'Progress', 'Status', 'Down', 'Up', 'ETA', 'Added'])
+
+    def test_an_older_grabbit_reads_it_and_sees_its_usual_columns(self):
+        header = self.make()
+        state = header.remembered()
+        self.assertEqual(self.shown(header), self.USUAL)
+        old = QHeaderView(Qt.Horizontal)
+        old.setModel(header.model())
+        self.assertTrue(old.restoreState(state))
+        self.assertEqual([c for c in range(old.count()) if old.isSectionHidden(c)], [COL_PATH])
+
+    def test_an_older_state_counts_only_what_differs_from_the_old_way(self):
+        old = self.make()
+        for column in (COL_PEERS, COL_UP, COL_RATIO):       # an older Grabbit showed them
+            old.setSectionHidden(column, False)
+        old.setSectionHidden(COL_ADDED, True)
+        old.setSectionHidden(COL_PATH, False)
+        state = old.saveState()
+        header = self.make()
+        header.restore(state)
+        self.assertEqual(header._chosen, {COL_ADDED: False, COL_PATH: True})
+        self.assertEqual(self.shown(header), ['Name', 'Size', 'Progress', 'Status', 'Down', 'ETA', 'Save path'])
+        header.set_torrents(True)
+        self.assertIn('Ratio', self.shown(header))
 
 
 class EmptyPlace(unittest.TestCase):

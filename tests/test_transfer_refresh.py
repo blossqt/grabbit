@@ -81,7 +81,7 @@ class TransferRefreshTest(unittest.TestCase):
         self.assertTrue(w._ui_timer.isActive())
         self.assertEqual(self.counts(), dict(all=9, downloading=5, seeding=1, completed=1,
                                             paused=1, active=2, inactive=7, error=1))
-        self.assertIn('9 download(s), 5 active', w.count_label.text())
+        self.assertIn('9 downloads, 5 active', w.count_label.text())
         w.hide()
         self.assertFalse(w._ui_timer.isActive())
         w._update_timer.timeout.emit()

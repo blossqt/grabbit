@@ -22,9 +22,10 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 app = QApplication.instance() or QApplication([])
 
 from grabbit import paths  # noqa: E402
-from grabbit.ui import add_dialog, theme  # noqa: E402
+from grabbit.ui import add_dialog, suitetheme, theme  # noqa: E402
 
 theme.install(app)
+suitetheme.motion_on = lambda: False     # the flower sways between two pictures that are compared
 LINK = 'https://example.com/video/12345'
 
 

@@ -2,7 +2,12 @@
 
 With room to spare, the name column takes it. As the list narrows, every column gives way together,
 from the width it would like (roomy) to the least that still reads (tight), and only past that does
-the list scroll sideways."""
+the list scroll sideways.
+
+Some columns only say anything about a torrent, and are shown only while there is one (set_torrents).
+What a person chose from the header's menu (choose) wins over that, and is saved with the header."""
+
+import json
 
 from PySide6.QtCore import QByteArray, QEvent, QRectF, Qt, QTimer
 from PySide6.QtGui import QPainter
@@ -15,6 +20,9 @@ MOST_SQUEEZED = 36  # below the tightest column, so Qt's own floor never decides
 ARROW = 16          # the sort arrow's size
 ARROW_GAP = 2       # between a label and its arrow
 ARROW_STROKE = 2.6  # in the icon's 24 units: thicker than the suite's line, at this size
+TORRENT_ONLY = ('Peers', 'Up', 'Ratio')     # by their labels
+HIDDEN_BEFORE = ('Save path',)              # what was hidden before choices were saved
+CHOICES = b'\nGRABBIT-COLUMNS:'             # after Qt's state, which an older Grabbit reads and stops at
 
 
 class FittingHeader(QHeaderView):
@@ -33,6 +41,8 @@ class FittingHeader(QHeaderView):
         self._held = False                  # the mouse is down on the header
         self._dragged: int | None = None
         self._kept: int | None = None
+        self._torrents = False              # whether a torrent is in the list
+        self._chosen: dict[int, bool] = {}  # column: shown or not, as the person chose
         self._soon = QTimer(self, singleShot=True, interval=0)
         self._soon.timeout.connect(lambda: self.fit(self._kept))
         self.sectionResized.connect(self._resized)
@@ -52,12 +62,45 @@ class FittingHeader(QHeaderView):
         self.setSectionResizeMode(QHeaderView.Interactive)
         self.setSectionResizeMode(self._stretch, QHeaderView.Fixed)     # its width is whatever is left
         self.setSortIndicatorShown(False)
+        self._show_columns()
         self.fit()
 
+    # ---------------------------------------------------------------- which columns
+    def set_torrents(self, on: bool) -> None:
+        """A torrent is in the list, or none is."""
+        self._torrents = bool(on)
+        self._show_columns()
+        self.fit()
+
+    def choose(self, column: int, shown: bool) -> None:
+        """The person's own choice, from the header's menu: it stays, torrent or none."""
+        self._chosen[column] = bool(shown)
+        self._show_columns()
+        self.fit()
+
+    def _label(self, column: int) -> str:
+        return str(self.model().headerData(column, Qt.Horizontal, Qt.DisplayRole) or '')
+
+    def _show_columns(self) -> None:
+        if self.model() is None:
+            return
+        fitting, self._fitting = self._fitting, True
+        try:
+            for column in range(self.count()):
+                shown = self._chosen.get(column)
+                if shown is None and self._label(column) in TORRENT_ONLY:
+                    shown = self._torrents
+                if shown is not None and shown == self.isSectionHidden(column):
+                    self.setSectionHidden(column, not shown)
+        finally:
+            self._fitting = fitting
+
     def restore(self, state: QByteArray) -> None:
+        qt, marked, tail = bytes(state).partition(CHOICES)
         self._fitting = True
         try:
-            self.restoreState(state)
+            if self.restoreState(QByteArray(qt)):
+                self._chosen = self._choices(tail) if marked else self._choices_before()
             for column in range(self.count()):
                 if column != self._stretch and self.sectionSize(column) > 0:
                     self._roomy[column] = self.sectionSize(column)
@@ -65,16 +108,37 @@ class FittingHeader(QHeaderView):
             self._fitting = False
         self.settle()
 
+    def _choices(self, tail: bytes) -> dict[int, bool]:
+        try:
+            return {int(column): bool(shown) for column, shown in json.loads(tail).items()}
+        except (ValueError, AttributeError):
+            return {}
+
+    def _choices_before(self) -> dict[int, bool]:
+        """A state saved before choices were: a column not as it used to come was the person's doing."""
+        chosen = {}
+        for column in range(self.count()):
+            hidden = self.isSectionHidden(column)
+            if hidden != (self._label(column) in HIDDEN_BEFORE):
+                chosen[column] = not hidden
+        return chosen
+
     def remembered(self) -> QByteArray:
         """The state to save: the widths wanted, not those a narrow window squeezed them to."""
         self._view.setUpdatesEnabled(False)
         self._fitting = True
         try:
+            # Those hidden only for want of a torrent are saved as shown: an older Grabbit has no such
+            # rule, and must not be left without them.
+            for column in range(self.count()):
+                if column not in self._chosen and self._label(column) in TORRENT_ONLY:
+                    self.setSectionHidden(column, False)
             for column, width in self._roomy.items():
                 if column < self.count() and not self.isSectionHidden(column):
                     self.resizeSection(column, width)
-            return self.saveState()
+            return QByteArray(bytes(self.saveState()) + CHOICES + json.dumps(self._chosen).encode())
         finally:
+            self._show_columns()
             self._fitting = False
             self.fit()
             self._view.setUpdatesEnabled(True)

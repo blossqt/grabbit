@@ -90,8 +90,10 @@ class SuiteTray(QObject):
                error: bool = False) -> bool:
         """A card in the corner: Hanami's if folded in, so all the apps' go in one stack, else the
         app's own (toasts), or Windows' notification for an app with none. click: the id `clicked`
-        gives when the card, or its button (named so), is clicked. Kept back during a full-screen game."""
-        if self.in_suite and self._link.notify(title, body, click, button, error):
+        gives when the card, or its button (named so), is clicked. Kept back during a full-screen game.
+        A Hanami too old to pass a click back is not asked to: the app shows that card itself."""
+        hanami = self._link.passes_clicks or not (click or button) or self.toasts is None
+        if self.in_suite and hanami and self._link.notify(title, body, click, button, error):
             return True
         if self.toasts is not None:
             go = (lambda: self.clicked.emit(click)) if click else None
