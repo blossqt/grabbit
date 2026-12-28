@@ -102,7 +102,7 @@ class Settings:
     # Interface
     watch_clipboard: bool = True
     magnet_handler: bool = False
-    close_to_tray: bool = False
+    close_to_tray: bool = False      # off: closing quits, once downloads under way are done
     notify_on_complete: bool = True
     confirm_remove: bool = True
     # Ask GitHub now and then whether a newer Grabbit is out (grabbit.updates).

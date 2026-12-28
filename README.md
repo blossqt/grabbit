@@ -70,6 +70,14 @@ with counts, sortable columns, progress bars, speed and ETA, per-download
 details (files, peers, trackers, log), speed limits you can click in the status
 bar, a tray icon, drag-and-drop, and a prompt when you copy a link.
 
+Settings save as you change them. BitTorrent and Advanced settings apply the
+next time Grabbit starts.
+
+Closing the window quits Grabbit once the downloads under way are done; opening
+it again before then keeps it running. With "Keep running in the tray when
+closed" on, or when Grabbit was started in the background, it stays in the tray.
+Exit in the tray menu quits at once.
+
 A weeping cherry in pixel art sways in the top right corner, behind the window's
 contents, while the window is the one in use and the PC is on mains power.
 

@@ -1000,6 +1000,7 @@ class MediaJob(threading.Thread):
     """Downloads one media item with yt-dlp, reporting progress as events."""
 
     stopping = False        # a paused video waits where it is (a GIF's job stops: gifs.py)
+    converting = False      # merging, converting or making a GIF, which a pause does not hold
 
     def __init__(self, task, settings, callbacks):
         super().__init__(daemon=True, name=f'media-{task.id}')
@@ -1162,6 +1163,7 @@ class MediaJob(threading.Thread):
         if self.cancelled:
             raise JobCancelled('removed')
         name = status.get('postprocessor') or ''
+        self.converting = status.get('status') != 'finished'
         if status.get('status') == 'started' and name in _PP_NOTES:
             self._emit(self.task_id, 'state', {'state': 'processing', 'note': _PP_NOTES[name]})
 
@@ -1177,6 +1179,7 @@ class MediaJob(threading.Thread):
         try:
             self._work()
         finally:
+            self.converting = False             # a post-processor that failed said nothing
             with _writing_lock:
                 for key in [key for key, job in _being_written.items() if job is self]:
                     del _being_written[key]
@@ -1272,10 +1275,14 @@ class MediaJob(threading.Thread):
             self.check_interrupts()
             self._emit(self.task_id, 'state', {'state': 'processing', 'note': 'Making the GIF'})
             video = filepath
-            filepath = convert_to_gif(video, self.settings, self._log,
-                                      width=int(self.media.get('gif_width') or 0))
-            _drop(video, before)          # the source clip was only a means to an end
-            self._discarded(filepath)
+            self.converting = True
+            try:
+                filepath = convert_to_gif(video, self.settings, self._log,
+                                          width=int(self.media.get('gif_width') or 0))
+                _drop(video, before)          # the source clip was only a means to an end
+                self._discarded(filepath)
+            finally:
+                self.converting = False
 
         size = os.path.getsize(filepath) if filepath and os.path.exists(filepath) else 0
         self._emit(self.task_id, 'finished', {'filepath': filepath, 'size': size})
@@ -1309,9 +1316,13 @@ class MediaJob(threading.Thread):
             self._emit(self.task_id, 'state', {'state': 'processing', 'note': 'Making the GIF'})
             saved_as = os.path.join(self.save_dir, os.path.relpath(clip, folder))
             os.makedirs(os.path.dirname(saved_as), exist_ok=True)
-            made = convert_to_gif(clip, self.settings, self._log,
-                                  width=int(self.media.get('gif_width') or 0), beside=saved_as)
-            self._discarded(made)
+            self.converting = True
+            try:
+                made = convert_to_gif(clip, self.settings, self._log,
+                                      width=int(self.media.get('gif_width') or 0), beside=saved_as)
+                self._discarded(made)
+            finally:
+                self.converting = False
             return made, info
         except JobCancelled:
             raise

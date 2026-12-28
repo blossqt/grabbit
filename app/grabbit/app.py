@@ -193,7 +193,9 @@ def main(argv=None) -> int:
         return 1
 
     window.model.reload()
-    if '--startup' not in switches:             # started by Hanami (with it, or after an update): in the tray
+    # Started by Hanami (with it, or after an update): in the tray, and back there when closed.
+    window.background = '--startup' in switches
+    if not window.background:
         window.show()
     server = SingleInstanceServer(window)
     app.aboutToQuit.connect(server.close)
@@ -201,7 +203,7 @@ def main(argv=None) -> int:
     # Windows need not close the window first.
     app.aboutToQuit.connect(lambda: engine.store.save(force=True))
     app.aboutToQuit.connect(engine.release_jobs)
-    app.commitDataRequest.connect(lambda _: engine.store.save(force=True))
+    watch_session(app, window, engine)
     window.after_start(updated=switches.get('--updated') or '',
                        update_marker=switches.get('--update-marker') or '',
                        update_failed=switches.get('--update-failed') or '',
@@ -222,6 +224,11 @@ def main(argv=None) -> int:
     threading.Thread(target=load_ytdlp, name='grabbit-load-ytdlp', daemon=True).start()
 
     return theme.leave(app.exec())
+
+
+def watch_session(app, window, engine):
+    """Signing out of Windows: heard of before the windows are closed."""
+    app.commitDataRequest.connect(lambda _: (window.session_ending(), engine.store.save(force=True)))
 
 
 def load_ytdlp():

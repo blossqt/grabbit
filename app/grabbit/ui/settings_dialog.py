@@ -1,37 +1,66 @@
 """Grabbit's settings, laid out as every suite app's are (suitesettings.py)."""
 
 import os
-from dataclasses import asdict
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
                                QSpinBox)
 
 from .. import APP_NAME, APP_VERSION, associations
 from ..paths import data_dir, find_tool
-from ..settings import COOKIE_BROWSERS, VIDEO_QUALITIES
+from ..settings import COOKIE_BROWSERS, VIDEO_QUALITIES, Settings
 from . import icons, suitesettings, theme
 from .suitesettings import form, label, note, section, switch
 
 
+# What the engine only reads when it starts: saved at once, in force from Grabbit's next start.
+RESTART_KEYS = ('bt_port', 'enable_dht', 'enable_pex', 'enable_lpd', 'require_encryption',
+                'seed_after_download', 'seed_ratio', 'seed_time_minutes', 'max_peers',
+                'extra_trackers', 'proxy', 'user_agent', 'aria2_extra_options', 'ipv6_mode')
+
+
+NEXT_START = 'Changes here apply the next time Grabbit starts.'
+
+
+def restart_values(settings) -> tuple:
+    """Those as the engine reads them, so a blank line more or less is no difference."""
+    def read(key):
+        value = getattr(settings, key)
+        if key in ('extra_trackers', 'aria2_extra_options'):
+            return tuple(line.strip() for line in value.splitlines() if line.strip())
+        return value
+    return tuple(read(key) for key in RESTART_KEYS)
+
+
 class SettingsDialog(QDialog):
-    """A page of the main window (MainWindow.open_settings), not a window of its own."""
+    """A page of the main window (MainWindow.open_settings), not a window of its own.
+    No OK or Cancel: a change is saved as it is made, a box's on leaving it or on Enter."""
+
+    changed = Signal(str)       # the name of a setting just saved, to be applied
 
     PAGES = [('download', 'Downloads'), ('magnet', 'BitTorrent'), ('video', 'Videos and photos'),
              ('gear', 'General'), ('wrench', 'Advanced')]
 
-    def __init__(self, settings, parent=None):
+    def __init__(self, settings, parent=None, running=None):
         super().__init__(parent)
+        # restart_values as the engine started with them
+        self._running = restart_values(settings) if running is None else running
         self.setWindowFlags(Qt.Widget)          # a QDialog would be a window over its parent
         self.settings = settings
-        self._opened = asdict(settings)         # as it was when opened: see _save
-        self.restart_needed = False
+        self._fields = {}           # setting -> (its widget, read it, put a value in it)
+        self._shown = {}            # setting -> what was last put there or saved from there
+        self._boxes = []            # the settings typed into, saved on leaving the box
+        self._putting = False
+        self._left = False
+        self.window_closing = False     # leaving because the window is: no staying then
+        self.unsaved = ''               # why a box could not be saved on the way out
         frame = suitesettings.SettingsFrame(self, icons.render_app_icon(28))
         self.nav, self.pages = frame.nav, frame.pages
         self.setMinimumSize(0, 0)               # the main window sets its own size; the pages scroll
         # The main window's background is under it already: the card colour over that tinted it twice.
-        theme.restyle(self, lambda: suitesettings.style() + 'QWidget#settings { background: transparent; }')
+        theme.restyle(self, lambda: suitesettings.style() + 'QWidget#settings { background: transparent; }'
+                      f'QLabel[waiting="true"] {{ color: {theme.ink()}; }}')
         pages = iter(self.PAGES)
 
         # ---------------------------------------------------------- downloads
@@ -46,6 +75,9 @@ class SettingsDialog(QDialog):
         row.addWidget(browse)
         rows.addRow(label('Save downloads to'), row)
         box.addLayout(rows)
+        self.folder_problem = label('', suitesettings.SMALL, role='error', wrap=True)
+        self.folder_problem.hide()
+        box.addWidget(self.folder_problem)
         holder, self.site_subfolders = switch('Put downloads in a folder per site (YouTube, Instagram…)', '',
                                               settings.site_subfolders)
         box.addWidget(holder)
@@ -93,6 +125,8 @@ class SettingsDialog(QDialog):
 
         # -------------------------------------------------------- bittorrent
         layout = frame.add(*next(pages))
+        self.torrent_line = note(NEXT_START)
+        layout.addWidget(self.torrent_line)
         box_frame, box = section('Peers')
         rows = form()
         self.bt_port = QSpinBox()
@@ -249,7 +283,10 @@ class SettingsDialog(QDialog):
         layout.addWidget(box_frame)
 
         box_frame, box = section('Window and notifications')
-        holder, self.close_to_tray = switch('Keep running in the tray when closed', '', settings.close_to_tray)
+        holder, self.close_to_tray = switch(
+            'Keep running in the tray when closed',
+            'When off, closing quits Grabbit once downloads under way are done. Started in the '
+            'background, it stays there.', settings.close_to_tray)
         box.addWidget(holder)
         holder, self.notify = switch('Show a notification when a download finishes', '',
                                      settings.notify_on_complete)
@@ -267,7 +304,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(box_frame)
 
         # Updates: whether to look at start, and a way to look now. "Check now"
-        # saves and closes first, so an update that restarts Grabbit cannot
+        # leaves Settings first, so an update that restarts Grabbit cannot
         # take anything typed here with it.
         box_frame, box = section('Updates')
         holder, self.check_for_updates = switch('Check for updates when Grabbit starts', '',
@@ -286,6 +323,8 @@ class SettingsDialog(QDialog):
 
         # --------------------------------------------------------- advanced
         layout = frame.add(*next(pages))
+        self.advanced_line = note(NEXT_START)
+        layout.addWidget(self.advanced_line)
         box_frame, box = section('Network')
         rows = form()
         self.proxy = QLineEdit(settings.proxy)
@@ -329,20 +368,193 @@ class SettingsDialog(QDialog):
         for area in self.findChildren(QScrollArea):     # in a narrow main window, scrolled to rather than cut off
             area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setProperty('role', 'primary')
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
+        self.save_problem = label('', suitesettings.SMALL, role='error', wrap=True)
+        self.save_problem.hide()
         bottom = QHBoxLayout()
+        bottom.setSpacing(16)
         bottom.addWidget(label(f'{APP_NAME} {APP_VERSION}', 9, role='dim'))
-        bottom.addStretch(1)
-        bottom.addWidget(buttons)
+        bottom.addWidget(self.save_problem, 1)
+        bottom.addStretch()
         frame.footer(bottom)
+        self._connect_fields()
+        self._mark_waiting()
+
+    # ------------------------------------------------------------- saving
+    def _connect_fields(self):
+        def spin(key, box):
+            self._field(key, box, box.value, box.setValue)
+            box.editingFinished.connect(lambda: self.commit(key))
+            self._boxes.append(key)
+
+        def check(key, box):
+            self._field(key, box, box.isChecked, box.setChecked)
+            box.toggled.connect(lambda _: self.commit(key))
+
+        def choice(key, box):
+            self._field(key, box, box.currentData,
+                        lambda value: box.setCurrentIndex(max(0, box.findData(value))))
+            box.currentIndexChanged.connect(lambda _: self.commit(key))
+
+        def line(key, box):
+            self._field(key, box, lambda: box.text().strip(), box.setText)
+            box.editingFinished.connect(lambda: self.commit(key))
+            self._boxes.append(key)
+
+        def lines(key, box):
+            self._field(key, box, box.toPlainText, box.setPlainText)
+            box.installEventFilter(self)            # it has no editingFinished
+            self._boxes.append(key)
+
+        for key, box in (('max_active_downloads', self.max_active), ('max_media_jobs', self.max_media),
+                         ('connections_per_server', self.connections), ('min_split_size_mb', self.min_split),
+                         ('download_limit_kib', self.down_limit), ('upload_limit_kib', self.up_limit),
+                         ('bt_port', self.bt_port), ('max_peers', self.max_peers),
+                         ('seed_ratio', self.seed_ratio), ('seed_time_minutes', self.seed_time),
+                         ('gif_fps', self.gif_fps), ('gif_width', self.gif_width),
+                         ('gif_max_seconds', self.gif_seconds)):
+            spin(key, box)
+        for key, box in (('site_subfolders', self.site_subfolders), ('enable_dht', self.enable_dht),
+                         ('enable_pex', self.enable_pex), ('enable_lpd', self.enable_lpd),
+                         ('require_encryption', self.require_encryption),
+                         ('seed_after_download', self.seed_after),
+                         ('show_torrent_dialog', self.show_torrent_dialog),
+                         ('embed_thumbnail', self.embed_thumbnail), ('embed_metadata', self.embed_metadata),
+                         ('media_via_aria2', self.media_via_aria2), ('download_subtitles', self.subtitles),
+                         ('watch_clipboard', self.watch_clipboard), ('magnet_handler', self.magnet_handler),
+                         ('close_to_tray', self.close_to_tray), ('notify_on_complete', self.notify),
+                         ('confirm_remove', self.confirm_remove),
+                         ('check_for_updates', self.check_for_updates)):
+            check(key, box)
+        for key, box in (('video_quality', self.quality), ('video_container', self.container),
+                         ('cookies_browser', self.cookies_browser), ('theme', self.theme),
+                         ('ipv6_mode', self.ipv6)):
+            choice(key, box)
+        for key, box in (('download_dir', self.download_dir), ('filename_template', self.filename_template),
+                         ('subtitle_langs', self.subtitle_langs), ('cookies_file', self.cookies_file),
+                         ('proxy', self.proxy), ('user_agent', self.user_agent)):
+            line(key, box)
+        lines('extra_trackers', self.trackers)
+        lines('aria2_extra_options', self.extra_options)
+
+    def _field(self, key, widget, read, put):
+        self._fields[key] = (widget, read, put)
+        self._shown[key] = read()
+
+    def _put(self, key, value):
+        self._putting = True
+        try:
+            self._fields[key][2](value)
+        finally:
+            self._putting = False
+
+    def reload(self, key):
+        """A setting changed somewhere else (the status bar's speed limit): show that."""
+        self._put(key, getattr(self.settings, key))
+        self._shown[key] = self._fields[key][1]()
+
+    def commit(self, key):
+        """Save one setting from its widget, if it was changed here: what was not keeps what it
+        may have been changed to elsewhere."""
+        if self._putting or self._left:
+            return
+        widget, read, _ = self._fields[key]
+        value = read()
+        if key == 'download_dir':
+            problem = '' if value == self._shown[key] else _folder_problem(value)
+            self.folder_problem.setText(problem)
+            self.folder_problem.setVisible(bool(problem))
+            if problem:
+                return
+        elif key in ('subtitle_langs', 'filename_template') and not value:
+            value = getattr(Settings, key)          # emptied: the usual one
+            self._put(key, value)
+        if value == self._shown[key]:
+            return
+        was = getattr(self.settings, key)
+        if not self._store(key, value):
+            self._put(key, was)
+            self._shown[key] = read()
+            return False
+        if isinstance(widget, QLineEdit) and widget.text() != value:
+            self._put(key, value)                   # without the spaces around it
+        self._shown[key] = value
+        if key in RESTART_KEYS:
+            self._mark_waiting()
+        if key == 'magnet_handler':
+            self._associate(value, was)
+        if value != was:
+            self.changed.emit(key)
+
+    def _mark_waiting(self):
+        """A page's line stands out while something on it differs from what the engine runs with."""
+        advanced = ('proxy', 'user_agent', 'aria2_extra_options', 'ipv6_mode')
+        differs = {key for key, was, now in zip(RESTART_KEYS, self._running, restart_values(self.settings))
+                   if was != now}
+        for line, waiting in ((self.torrent_line, differs.difference(advanced)),
+                              (self.advanced_line, differs.intersection(advanced))):
+            line.setProperty('waiting', bool(waiting))
+            line.style().unpolish(line)
+            line.style().polish(line)
+
+    def _store(self, key, value) -> bool:
+        was = getattr(self.settings, key)
+        setattr(self.settings, key, value)
+        try:
+            self.settings.save()
+        except OSError as error:
+            setattr(self.settings, key, was)
+            self._say(f'That change could not be saved: {error.strerror or error}')
+            return False
+        self.save_problem.hide()
+        return True
+
+    def _say(self, problem: str):
+        self.save_problem.setText(problem)
+        self.save_problem.show()
+
+    def _associate(self, on: bool, was: bool):
+        if associations.set_magnet_handler(on):
+            if on:
+                associations.register_torrent_type()
+            return
+        self._store('magnet_handler', was)
+        self._put('magnet_handler', associations.is_magnet_handler())
+        self._shown['magnet_handler'] = self.magnet_handler.isChecked()
+        self._say('Windows did not let Grabbit change what opens magnet links.')
+
+    def commit_boxes(self) -> bool:
+        """The boxes typed into and not yet left. False if one could not be saved."""
+        problem = ''
+        for key in self._boxes:
+            widget = self._fields[key][0]
+            if isinstance(widget, QAbstractSpinBox):
+                widget.interpretText()
+            if self.commit(key) is False:
+                problem = self.save_problem.text()
+        if problem:
+            self._say(problem)          # a later box that saved had cleared it
+        self.unsaved = problem
+        return not problem
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.FocusOut and event.reason() != Qt.PopupFocusReason:
+            for key in ('extra_trackers', 'aria2_extra_options'):
+                if self._fields[key][0] is watched:
+                    self.commit(key)
+        return super().eventFilter(watched, event)
+
+    def done(self, result):
+        """Every way out (Back, Esc, the window closing) comes through here."""
+        if not self.commit_boxes() and not self.window_closing:
+            self.check_now_requested = False
+            return                      # stay, with the reason on show
+        self._left = True               # a box losing the keyboard on the way has been seen to
+        super().done(result)
 
     def keyPressEvent(self, event):
-        # Enter is OK, as in a window: Qt forgets a dialog's default button once it is a page.
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers() & ~Qt.KeypadModifier:
-            self.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        # Enter is for the box being typed in: it never leaves Settings.
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            event.accept()
         else:
             super().keyPressEvent(event)
 
@@ -350,6 +562,7 @@ class SettingsDialog(QDialog):
         folder = QFileDialog.getExistingDirectory(self, 'Save downloads to', self.download_dir.text())
         if folder:
             self.download_dir.setText(folder)
+            self.commit('download_dir')
 
     def _browse_cookies(self):
         path, _ = QFileDialog.getOpenFileName(self, 'Choose a cookies.txt file',
@@ -357,81 +570,22 @@ class SettingsDialog(QDialog):
                                               'Cookie files (*.txt);;All files (*)')
         if path:
             self.cookies_file.setText(path)
+            self.commit('cookies_file')
 
     def _check_now(self):
         self.check_now_requested = True
-        self._save()
-
-    def _save(self):
-        s = self.settings
-        restart_keys = (s.bt_port, s.enable_dht, s.enable_pex, s.enable_lpd,
-                        s.require_encryption, s.seed_after_download, s.seed_ratio,
-                        s.seed_time_minutes, s.max_peers, s.extra_trackers, s.proxy,
-                        s.user_agent, s.aria2_extra_options, s.ipv6_mode)
-        meanwhile = asdict(s)
-
-        s.download_dir = self.download_dir.text().strip() or s.download_dir
-        s.max_active_downloads = self.max_active.value()
-        s.max_media_jobs = self.max_media.value()
-        s.connections_per_server = self.connections.value()
-        s.min_split_size_mb = self.min_split.value()
-        s.download_limit_kib = self.down_limit.value()
-        s.upload_limit_kib = self.up_limit.value()
-        s.site_subfolders = self.site_subfolders.isChecked()
-
-        s.bt_port = self.bt_port.value()
-        s.enable_dht = self.enable_dht.isChecked()
-        s.enable_pex = self.enable_pex.isChecked()
-        s.enable_lpd = self.enable_lpd.isChecked()
-        s.require_encryption = self.require_encryption.isChecked()
-        s.seed_after_download = self.seed_after.isChecked()
-        s.seed_ratio = self.seed_ratio.value()
-        s.seed_time_minutes = self.seed_time.value()
-        s.max_peers = self.max_peers.value()
-        s.extra_trackers = self.trackers.toPlainText()
-        s.show_torrent_dialog = self.show_torrent_dialog.isChecked()
-
-        s.video_quality = self.quality.currentData()
-        s.video_container = self.container.currentData()
-        s.embed_thumbnail = self.embed_thumbnail.isChecked()
-        s.embed_metadata = self.embed_metadata.isChecked()
-        s.download_subtitles = self.subtitles.isChecked()
-        s.subtitle_langs = self.subtitle_langs.text().strip() or 'en.*'
-        s.filename_template = self.filename_template.text().strip() or '%(title).150B [%(id)s].%(ext)s'
-        s.gif_fps = self.gif_fps.value()
-        s.gif_width = self.gif_width.value()
-        s.gif_max_seconds = self.gif_seconds.value()
-        s.cookies_browser = self.cookies_browser.currentData()
-        s.cookies_file = self.cookies_file.text().strip()
-        s.media_via_aria2 = self.media_via_aria2.isChecked()
-
-        s.theme = self.theme.currentData()
-        s.watch_clipboard = self.watch_clipboard.isChecked()
-        if self.magnet_handler.isChecked() != associations.is_magnet_handler():
-            s.magnet_handler = self.magnet_handler.isChecked()
-            associations.set_magnet_handler(s.magnet_handler)
-            if s.magnet_handler:
-                associations.register_torrent_type()
-        s.close_to_tray = self.close_to_tray.isChecked()
-        s.notify_on_complete = self.notify.isChecked()
-        s.confirm_remove = self.confirm_remove.isChecked()
-        s.check_for_updates = self.check_for_updates.isChecked()
-
-        s.proxy = self.proxy.text().strip()
-        s.user_agent = self.user_agent.text().strip()
-        s.ipv6_mode = self.ipv6.currentData()
-        s.aria2_extra_options = self.extra_options.toPlainText()
-
-        # The window stays usable while this page is up (the status bar's speed limit, say): what
-        # was not changed here keeps what it was changed to there.
-        for key, was in self._opened.items():
-            if getattr(s, key) == was:
-                setattr(s, key, meanwhile[key])
-
-        new_keys = (s.bt_port, s.enable_dht, s.enable_pex, s.enable_lpd,
-                    s.require_encryption, s.seed_after_download, s.seed_ratio,
-                    s.seed_time_minutes, s.max_peers, s.extra_trackers, s.proxy,
-                    s.user_agent, s.aria2_extra_options, s.ipv6_mode)
-        self.restart_needed = restart_keys != new_keys
-        s.save()
         self.accept()
+
+
+def _folder_problem(folder: str) -> str:
+    """Why downloads can't be saved there, '' if they can: it is made if it isn't there yet."""
+    if not folder:
+        return 'Choose a folder. The last one is still in use.'
+    if not os.path.isabs(folder):
+        return 'Type the whole path, drive and all. The last folder is still in use.'
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except (OSError, ValueError) as error:
+        reason = getattr(error, 'strerror', None) or str(error)
+        return f'That folder can’t be made: {reason}. The last one is still in use.'
+    return ''
