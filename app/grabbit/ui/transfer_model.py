@@ -99,17 +99,20 @@ class TransferModel(QAbstractTableModel):
             return int(Qt.AlignRight | Qt.AlignVCenter)
 
         if role == SORT_ROLE:
+            # Every number goes as a float: Qt compares two as the first one's type, which for a small
+            # int on Windows is 32 bits, so 3 GB against 300 MB came out below zero, and seconds were
+            # rounded.
             return {
                 COL_NAME: (task.name or '').lower(),
-                COL_SIZE: task.total,
+                COL_SIZE: float(task.total),
                 COL_PROGRESS: task.progress,
                 COL_STATUS: task.state,
-                COL_PEERS: task.seeds * 1000 + task.connections,
-                COL_DOWN: task.down_speed,
-                COL_UP: task.up_speed,
-                COL_ETA: task.eta if task.eta is not None else float('inf'),
+                COL_PEERS: float(task.seeds * 1000 + task.connections),
+                COL_DOWN: float(task.down_speed),
+                COL_UP: float(task.up_speed),
+                COL_ETA: float(task.eta) if task.eta is not None else float('inf'),
                 COL_RATIO: task.ratio,
-                COL_ADDED: task.added_at,
+                COL_ADDED: float(task.added_at),
                 COL_PATH: (task.save_dir or '').lower(),
             }.get(column, '')
 
