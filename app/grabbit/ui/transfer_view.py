@@ -26,6 +26,7 @@ _ICON = 18
 _GAP = 8                    # between the icon and the name
 _ROUND = 9                  # the highlight's corners, as in Keytap's list
 _LEFT = int(Qt.AlignLeft | Qt.AlignVCenter)
+_MOVES = (Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Space)
 _RIGHT = int(Qt.AlignRight | Qt.AlignVCenter)
 
 
@@ -49,6 +50,7 @@ class TransferView(QTreeView):
         self._under = -1                        # the row the pointer is on
         self._day = None                        # the day the dates were last written for
         self._keys = -1                         # the row the keys are on, while the list has them
+        self._by_keys = False                   # the keys were what last moved through the list
         self._chosen = self._source = None      # the selection and the filter, while painting
         self._font = None                       # the cells' font, and the view's it was made from
         self.setItemDelegate(RowDelegate(self))
@@ -65,6 +67,22 @@ class TransferView(QTreeView):
     def currentChanged(self, current, previous) -> None:
         super().currentChanged(current, previous)
         self.viewport().update()                        # its outline goes round the whole row
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in _MOVES:
+            self._by_keys = True
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        self._by_keys = False
+        super().mousePressEvent(event)
+
+    def focusInEvent(self, event) -> None:
+        # Qt makes the first row the current one here: an outline on it only for someone using the keys.
+        if event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason):
+            self._by_keys = True
+        super().focusInEvent(event)
+        self.viewport().update()
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:
         super().scrollContentsBy(dx, dy)
@@ -93,7 +111,7 @@ class TransferView(QTreeView):
             self._kept.clear()
         port = self.viewport()
         self._under = self.indexAt(port.mapFromGlobal(QCursor.pos())).row() if port.underMouse() else -1
-        self._keys = self.currentIndex().row() if self.hasFocus() else -1
+        self._keys = self.currentIndex().row() if self.hasFocus() and self._by_keys else -1
         self._chosen, self._source = self.selectionModel(), self.model()     # asked once, not of every row
         super().paintEvent(event)
         self._look = self._near = None

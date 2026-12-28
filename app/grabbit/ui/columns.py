@@ -26,8 +26,9 @@ ARROW_GAP = 2       # between a label and its arrow
 ARROW_STROKE = 2.6  # in the icon's 24 units: thicker than the suite's line, at this size
 TORRENT_ONLY = ('Peers', 'Up', 'Ratio')     # by their labels
 HIDDEN_BEFORE = ('Save path',)              # what was hidden before choices were saved
-CHOICES = b'\nGRABBIT-COLUMNS:'             # after Qt's state, which an older Grabbit reads and stops at
-WIDTHS = b'\nGRABBIT-WIDTHS:'                # after those: which columns of figures have a width of the person's
+# After Qt's state, which an older Grabbit reads and stops at. The choices last: 1.6.3 reads them to the end.
+WIDTHS = b'\nGRABBIT-WIDTHS:'                # which columns of figures have a width of the person's
+CHOICES = b'\nGRABBIT-COLUMNS:'             # which columns are shown
 BEFORE = {'Size': 80, 'Down': 95, 'Up': 85, 'ETA': 70, 'Ratio': 55, 'Added': 120}     # how they used to come
 CELL_PAD = 17       # beside a value: a row's end and a cell's side (transfer_view.py), and one to spare
 
@@ -111,10 +112,10 @@ class FittingHeader(QHeaderView):
 
     def restore(self, state: QByteArray) -> None:
         qt, marked, tail = bytes(state).partition(CHOICES)
+        qt, told, own = qt.partition(WIDTHS)
         self._fitting = True
         try:
             if self.restoreState(QByteArray(qt)):
-                tail, told, own = tail.partition(WIDTHS)
                 self._chosen = self._choices(tail) if marked else self._choices_before()
                 self._own = self._widths(own)
             for column in range(self.count()):
@@ -166,8 +167,8 @@ class FittingHeader(QHeaderView):
             for column, width in self._roomy.items():
                 if column < self.count() and not self.isSectionHidden(column):
                     self.resizeSection(column, width)
-            return QByteArray(bytes(self.saveState()) + CHOICES + json.dumps(self._chosen).encode()
-                              + WIDTHS + json.dumps(sorted(self._own)).encode())
+            return QByteArray(bytes(self.saveState()) + WIDTHS + json.dumps(sorted(self._own)).encode()
+                              + CHOICES + json.dumps(self._chosen).encode())
         finally:
             self._show_columns()
             self._fitting = False

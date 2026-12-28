@@ -4,8 +4,8 @@ import html
 import os
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QFontMetricsF, QPainter, QPalette, QPixmap
-from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QStackedWidget, QTabWidget,
+from PySide6.QtGui import QFontMetricsF, QKeySequence, QPainter, QPalette, QPixmap
+from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QStackedWidget, QTabWidget,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..tasks import KIND_MEDIA, State
@@ -226,6 +226,12 @@ class DetailsPanel(QTabWidget):
             self.thumb.show()
 
     def event(self, event):
+        # In a text box or list here, the keys that act on the downloads (Delete, Ctrl+A) are the box's own.
+        if event.type() == QEvent.ShortcutOverride \
+                and isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractScrollArea)) \
+                and (event.key() == Qt.Key_Delete or event.matches(QKeySequence.SelectAll)):
+            event.accept()
+            return True
         handled = super().event(event)
         if event.type() == QEvent.DevicePixelRatioChange and self._thumb_url:
             self._load_thumbnail()

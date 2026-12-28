@@ -299,7 +299,6 @@ class MainWindow(QMainWindow):
         self.action_back.setEnabled(False)
         # What acts on the list, or opens Settings: off while Settings is up (open_settings). So is
         # looking for updates, as one restarts Grabbit, and what was changed there would be lost.
-        self._list_keys = (remove_files, self.action_select_all)
         self._list_actions = [remove_files, self.action_select_all, self.action_find, self.action_graph,
                               self.action_settings, self.action_check_updates]
         self._shortcuts = [
@@ -475,11 +474,6 @@ class MainWindow(QMainWindow):
         self.view.customContextMenuRequested.connect(self._show_context_menu)
         self.view.doubleClicked.connect(self._on_double_click)
         self.view.setItemDelegateForColumn(COL_PROGRESS, ProgressDelegate(self))
-        # These keys are the list's alone: in the details' log or files they are that box's.
-        for action in (self.action_remove, *self._list_keys):
-            self.removeAction(action)
-            action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
-            self.view.addAction(action)
         header.setSectionsMovable(True)
         header.setContextMenuPolicy(Qt.CustomContextMenu)
         header.customContextMenuRequested.connect(self._show_header_menu)
@@ -1164,9 +1158,8 @@ class MainWindow(QMainWindow):
             self.empty_label.setGeometry(self.view.viewport().rect())
         if watched is self.view.viewport():
             self._watch_mouse(event)
-        elif event.type() == QEvent.KeyPress and watched is self.view:
+        elif event.type() == QEvent.KeyPress and QApplication.mouseButtons() == Qt.NoButton:
             self._mouse_down = False        # a release we never saw: the keys choose now
-            self._details_timer.stop()
         return super().eventFilter(watched, event)
 
     def _show_details(self, on: bool):
@@ -1197,7 +1190,10 @@ class MainWindow(QMainWindow):
         elif kind == QEvent.MouseButtonDblClick:
             self._mouse_down, self._press = True, None
         elif kind == QEvent.MouseMove and self._mouse_down and self._press is not None:
-            if (event.position().toPoint() - self._press).manhattanLength() >= QApplication.startDragDistance():
+            at = event.position().toPoint()
+            # a drag, not a hand that shook on its row
+            if (at - self._press).manhattanLength() >= QApplication.startDragDistance() \
+                    and self.view.indexAt(at).row() != self.view.indexAt(self._press).row():
                 self._press = None
         elif kind == QEvent.MouseButtonRelease:
             QTimer.singleShot(0, self._mouse_over)     # once the list has done what the release does
@@ -1239,15 +1235,16 @@ class MainWindow(QMainWindow):
     def _on_selection_changed(self):
         ids = self._selected_ids()
         self.details.set_task(ids[0] if ids else '')
-        if self._mouse_down and QApplication.mouseButtons() != Qt.NoButton:
-            if not ids:
-                self._details_timer.stop()      # and hidden once the button is up (_mouse_over)
-        elif not ids:
+        if not ids:
             self._details_timer.stop()
-            if not self._mouse_down:
-                self._show_details(False)
-        elif not self._mouse_down:
+        if self._mouse_down:
+            # Once the button is up (_mouse_over); if it is already, this may be a release we never saw.
+            if QApplication.mouseButtons() == Qt.NoButton:
+                QTimer.singleShot(0, self._mouse_over)
+        elif ids:
             self._open_details()
+        else:
+            self._show_details(False)
         self.graph.select(ids[:1] or None)
         self._update_actions()
 

@@ -54,7 +54,7 @@ class WindowTest(unittest.TestCase):
         window = self.make()
         self.assertIsNone(window.menuWidget())
         self.assertEqual(window.findChildren(QToolBar), [])
-        keys = {a.shortcut().toString() for a in window.actions() + window.view.actions()}
+        keys = {a.shortcut().toString() for a in window.actions()}
         self.assertLessEqual({'Ctrl+N', 'Ctrl+O', 'Del', 'Shift+Del', 'Ctrl+A', 'Ctrl+G', 'Ctrl+,', 'Ctrl+Q',
                               'Ctrl+F', 'Esc'}, keys)
         self.assertIn(('Ctrl+F', 'Search downloads'), window._shortcuts[0][1])
@@ -355,6 +355,36 @@ class WindowTest(unittest.TestCase):
         QTest.keyClick(window.view, Qt.Key_Delete, Qt.ShiftModifier)
         QTest.keyClick(window.view, Qt.Key_A, Qt.ControlModifier)
         self.assertEqual((removed, len(self.rows(window))), ([False, True], 3))
+
+    def test_the_lists_keys_work_wherever_else_the_keyboard_is(self):
+        window = self.make()
+        removed = []
+        window.remove_selected = lambda delete: removed.append(delete)
+        QTest.keyClick(app.focusWidget() or window, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(len(self.rows(window)), 3)
+        window.sidebar.setFocus()
+        run(30)
+        QTest.keyClick(window.sidebar, Qt.Key_Delete)
+        self.assertEqual(removed, [False])
+
+    def test_a_key_held_does_not_stop_the_details_opening(self):
+        window, row = self.low()
+        self.mouse(QTest.mouseClick, window, self.at(window, row))
+        run(20)
+        QTest.keyClick(window.view, Qt.Key_Control)
+        run(app.doubleClickInterval() + 150)
+        self.assertFalse(window.details.isHidden())
+
+    def test_no_outline_on_a_row_nobody_went_to(self):
+        window = self.make()
+        view = window.view
+        view.setFocus(Qt.OtherFocusReason)
+        view.selectionModel().setCurrentIndex(view.model().index(0, 0), QItemSelectionModel.NoUpdate)
+        view.grab()
+        self.assertEqual(view._keys, -1)
+        QTest.keyClick(view, Qt.Key_Down, Qt.ControlModifier)
+        view.grab()
+        self.assertEqual(view._keys, view.currentIndex().row())
 
     def test_links_waiting_behind_a_magnet_that_has_gone_still_open(self):
         window = self.make()
