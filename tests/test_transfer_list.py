@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
 
 WORK = Path(tempfile.mkdtemp(prefix='grabbit-list-'))
 os.environ.update(QT_QPA_PLATFORM='offscreen', SUITE_MOTION='0')
@@ -290,6 +291,30 @@ class RowTest(unittest.TestCase):
                     self.assertEqual([call[:7] for call in ours], [call[:7] for call in qts])
                     self.assertEqual(ours, qts)
                     self.assertEqual(picture, wanted)
+
+    def test_a_repaint_beside_the_columns_keeps_no_empty_rows(self):
+        """With the header's edge held, narrowed, the flower moves in the room it leaves."""
+        view = self.view
+        view.header().setStretchLastSection(False)
+        for column in range(view.header().count()):
+            view.setColumnWidth(column, 60)
+        view.flower = MagicMock()
+        view.flower.moving.return_value = True
+        view.window().setAttribute(Qt.WA_TranslucentBackground)
+        beside = QRect(view.header().length() + 20, 0, 200, 200)
+        self.assertLess(beside.right(), view.viewport().width())
+
+        def draw(rect):
+            image = QImage(view.viewport().size(), QImage.Format_ARGB32_Premultiplied)
+            image.fill(0)
+            view.viewport().render(image, sourceRegion=QRegion(rect))
+            return bytes(image.constBits())
+        wanted = draw(view.viewport().rect())
+        view._kept.clear()
+        draw(beside)
+        self.assertFalse(view._kept)
+        self.assertEqual(draw(view.viewport().rect()), wanted)
+        self.assertTrue(view._kept)
 
 
 class RefreshTest(unittest.TestCase):

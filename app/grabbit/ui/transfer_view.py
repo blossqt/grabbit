@@ -60,10 +60,13 @@ class TransferView(QTreeView):
         super().paintEvent(event)
         self._look = self._near = None
 
-    def _looks(self, rect: QRect) -> tuple:
+    def _looks(self, rect: QRect) -> tuple | None:
         """What the columns in that part look like, and where they are."""
         header = self.header()
         first, last = header.visualIndexAt(rect.left()), header.visualIndexAt(rect.right())
+        if first < 0:           # only the room beside the columns, which a header being dragged leaves
+            self._columns = []
+            return None
         if last < 0:
             last = header.count() - 1
         columns = [header.logicalIndex(at) for at in range(max(0, first), last + 1)]
