@@ -149,6 +149,8 @@ def stylesheet() -> str:
                              background: {c['card']}; alternate-background-color: {c['alt']}; }}
     QHeaderView::section {{ background: {c['window']}; border: 0;
                             border-bottom: 1px solid {c['border']}; padding: 5px 6px; }}
+    QHeaderView#TransferHeader, QHeaderView#TransferHeader::section {{ background: transparent; }}
+    QLineEdit#DetailValue {{ background: transparent; border: 0; padding: 0; }}
     QStatusBar {{ border-top: 1px solid {c['border']}; }}
     QStatusBar::item {{ border: 0; }}
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit {{

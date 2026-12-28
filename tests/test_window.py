@@ -93,6 +93,26 @@ class WindowTest(unittest.TestCase):
             window.sidebar.setCurrentRow(rows[row])
             self.assertEqual(window.filter_label.text(), name)
 
+    def test_long_download_details_fit_and_can_be_copied_during_refresh(self):
+        window = self.make(1)
+        window.resize(920, 690)
+        task = self.engine.store.get('t0')
+        task.name = '<b>report</b>.txt'
+        task.source = 'https://example.com/' + 'a' * 600
+        task.save_dir = 'C:/' + 'Long directory/' * 14
+        self.choose(window)
+        fields = window.details._fields
+        self.assertEqual(window.width(), 920)
+        self.assertEqual(window.sidebar.verticalScrollBar().maximum(), 0)
+        for key, text in [('Name', task.name), ('Source', task.source), ('Save path', task.save_dir)]:
+            field = fields[key]
+            self.assertTrue(field.isReadOnly())
+            self.assertEqual(field.text(), text)
+            self.assertEqual(field.cursorPosition(), 0)
+            field.selectAll()
+            window.details.refresh(force=True)
+            self.assertEqual(field.selectedText(), text)
+
     def test_the_details_show_only_with_something_chosen_and_keep_their_height(self):
         window = self.make()
         self.assertFalse(window.details.isVisible())

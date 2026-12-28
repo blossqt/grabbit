@@ -42,6 +42,23 @@ class FreedTests(unittest.TestCase):
         self.window = QWidget()
         self.settings = Settings(download_dir=self.root)
 
+    def test_editing_the_link_box_keeps_local_torrents_until_removed(self):
+        path = Path(self.root) / 'sample.torrent'
+        path.write_bytes(b'd4:infod6:lengthi5e4:name5:a.txt12:piece lengthi16e6:pieces20:01234567890123456789ee')
+        with _freed(AddDialog(self.settings, self.window)) as dialog:
+            dialog.add_torrent_file(str(path))
+            dialog.input.setPlainText('unrelated draft')
+            dialog._analyze_now()
+            card = dialog._cards[str(path)]
+            self.assertEqual(card.requests()[0]['data'], path.read_bytes())
+            self.assertTrue(dialog.download_button.isEnabled())
+            card.removed.emit(card)
+            dialog._analyze_now()
+            self.assertNotIn(str(path), dialog._cards)
+            self.assertFalse(dialog.download_button.isEnabled())
+            dialog.done(0)
+        settle()
+
     def test_gone_once_read_even_after_an_error(self):
         with self.assertRaises(KeyError):
             with _freed(AddDialog(self.settings, self.window)) as dialog:

@@ -628,6 +628,7 @@ class AddDialog(QDialog):
         self.start_now = True
         self.save_dir = settings.download_dir
         self._cards: dict = {}
+        self._local_files: set[str] = set()
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(4)
         self._signals = _AnalyzeSignals(self)
@@ -724,19 +725,21 @@ class AddDialog(QDialog):
             self._add_card(url, card)
             self._pool.start(_AnalyzeJob(url, self.settings, self._signals))
         for url in list(self._cards):
-            if url not in links:
+            if url not in links and url not in self._local_files:
                 self._drop_card(url)
 
     def add_torrent_file(self, path: str):
         """Used when a .torrent file is dropped onto the main window."""
         try:
-            data = open(path, 'rb').read()
+            with open(path, 'rb') as source:
+                data = source.read()
             analysis = analyze_mod.Analysis(url=path, kind=analyze_mod.KIND_TORRENT,
                                             torrent_data=data, torrent_info=parse_torrent(data))
             analysis.title = analysis.torrent_info.name
         except Exception as exc:
             analysis = analyze_mod.Analysis(url=path, kind=analyze_mod.KIND_ERROR,
                                             error=f'Could not read that torrent: {exc}')
+        self._local_files.add(path)
         self._add_card(path, self._card_for(analysis))
         self._update_state()
 
@@ -771,6 +774,7 @@ class AddDialog(QDialog):
     def _drop_card(self, url: str):
         self.setUpdatesEnabled(False)
         try:
+            self._local_files.discard(url)
             card = self._cards.pop(url, None)
             if card is not None:
                 card.shutdown()

@@ -4,13 +4,29 @@ import os
 
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel, QPlainTextEdit, QStackedWidget, QTabWidget,
+from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QStackedWidget, QTabWidget,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..tasks import KIND_MEDIA, State
 from ..torrentmeta import peer_client
 from ..util import human_size, human_speed, human_time
 from . import suitesettings, theme, thumbs
+
+class _DetailValue(QLineEdit):
+    """Keep long paths and URLs selectable without resizing the details pane."""
+
+    def __init__(self):
+        super().__init__()
+        self.setReadOnly(True)
+        self.setFrame(False)
+        self.setObjectName('DetailValue')
+        self.setText('—')
+
+    def setText(self, text):
+        if self.text() != text:
+            super().setText(text)
+            self.setCursorPosition(0)
+
 
 class DetailsPanel(QTabWidget):
     def __init__(self, engine, parent=None):
@@ -65,16 +81,21 @@ class DetailsPanel(QTabWidget):
         for keys in (('Name', 'Status', 'Size', 'Downloaded', 'Speed', 'Time left'),
                      ('Save path', 'Source', 'Added', 'Completed', 'Uploaded / ratio', 'Peers')):
             form = QFormLayout()
+            form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+            form.setContentsMargins(0, 0, 0, 0)
             form.setLabelAlignment(Qt.AlignRight)
             form.setHorizontalSpacing(12)
             form.setVerticalSpacing(4)
             for key in keys:
                 label = theme.Label(f'{key}:')
                 label.setObjectName('DetailLabel')
-                value = theme.Label('—')
-                value.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                value.setWordWrap(key in ('Name', 'Source', 'Save path'))
-                value.setMaximumWidth(460)
+                if key in ('Name', 'Source', 'Save path'):
+                    value = _DetailValue()
+                    value.setAccessibleName(key)
+                else:
+                    value = theme.Label('—')
+                    value.setTextFormat(Qt.PlainText)
+                    value.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 self._fields[key] = value
                 form.addRow(label, value)
             wrapper = QWidget()
@@ -134,7 +155,7 @@ class DetailsPanel(QTabWidget):
         from ..util import human_eta
         self._fields['Time left'].setText(human_eta(task.eta) if task.eta else '—')
         self._fields['Save path'].setText(task.file_path or task.save_dir)
-        self._fields['Source'].setText(task.source[:400])
+        self._fields['Source'].setText(task.source)
         self._fields['Added'].setText(human_time(task.added_at))
         self._fields['Completed'].setText(human_time(task.completed_at) or '—')
         if task.is_torrent:

@@ -37,7 +37,7 @@ from .transfer_view import TransferView
 
 log = logging.getLogger(__name__)
 
-COLUMN_LEAST = {COL_NAME: 96, 1: 62, 2: 84, 3: 84, 4: 56, 5: 68, 6: 68, 7: 52, 8: 44, 9: 104}     # px each column's contents read in
+COLUMN_LEAST = {COL_NAME: 96, 1: 82, 2: 84, 3: 96, 4: 56, 5: 86, 6: 86, 7: 52, 8: 44, 9: 116}     # px each column's contents read in
 
 STATUS_FILTERS = [
     ('all', 'All', 'queue'),
@@ -396,7 +396,7 @@ class MainWindow(QMainWindow):
         self.sidebar = QListWidget()
         self.sidebar.setObjectName('Sidebar')
         self.sidebar.setFixedWidth(196)
-        suitesettings.sidebar(self.sidebar)         # the settings window's rows and sliding pill
+        suitesettings.sidebar(self.sidebar, compact=True)         # the settings window's rows and sliding pill
         self._fill_sidebar()
         self.sidebar.currentItemChanged.connect(self._on_filter_changed)
         self._filters = {'status': 'all', 'kind': 'all'}

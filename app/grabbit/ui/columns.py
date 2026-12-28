@@ -30,6 +30,9 @@ class FittingHeader(QHeaderView):
 
     def __init__(self, view: QTreeView, stretch: int, least: dict[int, int]):
         super().__init__(Qt.Horizontal, view)
+        self.setObjectName('TransferHeader')
+        self.setAutoFillBackground(False)
+        self.viewport().setAutoFillBackground(False)
         self.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)        # as QTreeView's own header
         self.setStretchLastSection(False)   # from the start: turned off after hiding a last column, Qt miscounts the length
         self._view = view
