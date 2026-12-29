@@ -4,13 +4,17 @@ With room to spare, the name column takes it. As the list narrows, every column 
 from the width it would like (roomy) to the least that still reads (tight), and only past that does
 the list scroll sideways.
 
+A column of figures (values) is wide enough for the longest it ordinarily says, and is not squeezed
+below that: only a width the person chose is narrower.
+
 Some columns only say anything about a torrent, and are shown only while there is one (set_torrents).
 What a person chose from the header's menu (choose) wins over that, and is saved with the header."""
 
 import json
+from math import ceil
 
 from PySide6.QtCore import QByteArray, QEvent, QRectF, Qt, QTimer
-from PySide6.QtGui import QPainter
+from PySide6.QtGui import QFontMetricsF, QPainter
 from PySide6.QtWidgets import QHeaderView, QTreeView
 
 from . import icons, theme
@@ -22,13 +26,18 @@ ARROW_GAP = 2       # between a label and its arrow
 ARROW_STROKE = 2.6  # in the icon's 24 units: thicker than the suite's line, at this size
 TORRENT_ONLY = ('Peers', 'Up', 'Ratio')     # by their labels
 HIDDEN_BEFORE = ('Save path',)              # what was hidden before choices were saved
-CHOICES = b'\nGRABBIT-COLUMNS:'             # after Qt's state, which an older Grabbit reads and stops at
+# After Qt's state, which an older Grabbit reads and stops at. The choices last: 1.6.3 reads them to the end.
+WIDTHS = b'\nGRABBIT-WIDTHS:'                # which columns of figures have a width of the person's
+CHOICES = b'\nGRABBIT-COLUMNS:'             # which columns are shown
+BEFORE = {'Size': 80, 'Down': 95, 'Up': 85, 'ETA': 70, 'Ratio': 55, 'Added': 120}     # how they used to come
+CELL_PAD = 17       # beside a value: a row's end and a cell's side (transfer_view.py), and one to spare
 
 
 class FittingHeader(QHeaderView):
     """A horizontal header for a QTreeView. Set it on the view before the model."""
 
-    def __init__(self, view: QTreeView, stretch: int, least: dict[int, int]):
+    def __init__(self, view: QTreeView, stretch: int, least: dict[int, int],
+                 values: dict[int, tuple[str, ...]] | None = None):
         super().__init__(Qt.Horizontal, view)
         self.setObjectName('TransferHeader')
         self.setAutoFillBackground(False)
@@ -38,6 +47,9 @@ class FittingHeader(QHeaderView):
         self._view = view
         self._stretch = stretch             # the column that takes what is spare
         self._least = least                 # column: the least its contents read in
+        self._values = values or {}         # column: the longest things it ordinarily says
+        self._needs: dict = {}              # (column, font): the width those take
+        self._own: set[int] = set()         # columns of figures whose width the person chose
         self._roomy: dict[int, int] = {}    # column: the width it would like
         self._share = 1.0                   # how far from tight to roomy the last fit went
         self._fitting = False
@@ -100,13 +112,23 @@ class FittingHeader(QHeaderView):
 
     def restore(self, state: QByteArray) -> None:
         qt, marked, tail = bytes(state).partition(CHOICES)
+        qt, told, own = qt.partition(WIDTHS)
         self._fitting = True
         try:
             if self.restoreState(QByteArray(qt)):
                 self._chosen = self._choices(tail) if marked else self._choices_before()
+                self._own = self._widths(own)
             for column in range(self.count()):
-                if column != self._stretch and self.sectionSize(column) > 0:
-                    self._roomy[column] = self.sectionSize(column)
+                size = self.sectionSize(column)
+                if column == self._stretch or size <= 0:
+                    continue
+                if column in self._values and column not in self._own:
+                    # Not chosen: saved by us, or (before that was noted) just as it used to come.
+                    if told or size == BEFORE.get(self._label(column)):
+                        self._roomy.pop(column, None)
+                        continue
+                    self._own.add(column)
+                self._roomy[column] = size
         finally:
             self._fitting = False
         self.settle()
@@ -116,6 +138,12 @@ class FittingHeader(QHeaderView):
             return {int(column): bool(shown) for column, shown in json.loads(tail).items()}
         except (ValueError, AttributeError):
             return {}
+
+    def _widths(self, tail: bytes) -> set[int]:
+        try:
+            return {int(column) for column in json.loads(tail or b'[]')}
+        except (ValueError, TypeError):
+            return set()
 
     def _choices_before(self) -> dict[int, bool]:
         """A state saved before choices were: a column not as it used to come was the person's doing."""
@@ -139,7 +167,8 @@ class FittingHeader(QHeaderView):
             for column, width in self._roomy.items():
                 if column < self.count() and not self.isSectionHidden(column):
                     self.resizeSection(column, width)
-            return QByteArray(bytes(self.saveState()) + CHOICES + json.dumps(self._chosen).encode())
+            return QByteArray(bytes(self.saveState()) + WIDTHS + json.dumps(sorted(self._own)).encode()
+                              + CHOICES + json.dumps(self._chosen).encode())
         finally:
             self._show_columns()
             self._fitting = False
@@ -148,6 +177,26 @@ class FittingHeader(QHeaderView):
 
     # ---------------------------------------------------------------- fitting
     def _tight(self, column: int) -> int:
+        """The least a column is squeezed to."""
+        least, need = self._floor(column), self._need(column)
+        if need is None:
+            return least
+        return max(least, min(need, self._roomy.get(column, need)))
+
+    def _need(self, column: int) -> int | None:
+        """The width a column of figures takes for the longest it says, in the cells' own font."""
+        if column not in self._values:
+            return None
+        cell_font = getattr(self._view, '_cell_font', None)
+        font = cell_font() if cell_font else self._view.font()
+        key = column, font.key()
+        if key not in self._needs:
+            metrics = QFontMetricsF(font)
+            self._needs[key] = ceil(max(map(metrics.horizontalAdvance, self._values[column]))) + CELL_PAD
+        return self._needs[key]
+
+    def _floor(self, column: int) -> int:
+        """The least anyone can make it."""
         text = self.model().headerData(column, Qt.Horizontal, Qt.DisplayRole) or ''
         width = self.fontMetrics().horizontalAdvance(str(text)) + 2 * PAD
         if column == self.sortIndicatorSection():
@@ -200,7 +249,13 @@ class FittingHeader(QHeaderView):
 
     def _take(self, column: int, width: int) -> None:
         """The roomy width that a width chosen now stands for."""
-        tight = self._tight(column)
+        tight, need = self._floor(column), self._need(column)
+        if need is not None:
+            self._own.add(column)
+            if width <= max(tight, need):       # narrower than its figures: just so
+                self._roomy[column] = max(tight, width)
+                return
+            tight = max(tight, need)
         if 0 < self._share < 1:
             width = tight + round((width - tight) / self._share)
         self._roomy[column] = max(tight, width)
@@ -223,6 +278,11 @@ class FittingHeader(QHeaderView):
         if event.type() == QEvent.Resize:
             self.fit()
         return super().eventFilter(watched, event)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.FontChange and hasattr(self, '_soon'):
+            self._soon.start()
 
     # ---------------------------------------------------------------- the arrow
     def paintSection(self, painter: QPainter, rect, logical: int) -> None:

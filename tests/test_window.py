@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # test_blossom sets up the app, a data folder, and a stand-in engine and tray.
 from test_blossom import WORK, _Engine, _Tray, app, run
 
-from PySide6.QtCore import QByteArray, QItemSelectionModel, Qt
+from PySide6.QtCore import QByteArray, QItemSelectionModel, QPoint, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLineEdit, QMainWindow, QSplitter, QToolBar, QWidget
@@ -231,6 +231,201 @@ class WindowTest(unittest.TestCase):
                 self.choose(window) if chosen else window.view.clearSelection()
                 run(50)
                 self.assertEqual(suitesettings.misaligned(window), [], (size, chosen))
+
+    # ------------------------------------------------ the mouse, on the window, at a low row
+    def low(self):
+        """A window with more rows than the details leave room for, and a row near the list's foot."""
+        window = self.make(count=40)
+        view = window.view
+        row = view.indexAt(QPoint(20, view.viewport().height() - 20)).row()
+        self.assertGreater(row, 8)
+        return window, row
+
+    def at(self, window, row):
+        view = window.view
+        spot = view.visualRect(view.model().index(row, 0)).center()
+        return view.viewport().mapTo(window, spot)
+
+    def mouse(self, what, window, spot, modifier=Qt.NoModifier):
+        what(window.windowHandle(), Qt.LeftButton, modifier, spot)
+
+    def rows(self, window):
+        return sorted(i.row() for i in window.view.selectionModel().selectedRows())
+
+    def in_sight(self, window, row):
+        view = window.view
+        self.assertTrue(view.viewport().rect().contains(view.visualRect(view.model().index(row, 0)).center()))
+
+    def test_a_click_opens_the_details_after_a_moment_and_keeps_the_row_in_sight(self):
+        window, row = self.low()
+        self.mouse(QTest.mouseClick, window, self.at(window, row))
+        run(20)
+        self.assertEqual(self.rows(window), [row])
+        self.assertTrue(window.details.isHidden(), 'not while a second click may come')
+        run(app.doubleClickInterval() + 100)
+        self.assertFalse(window.details.isHidden())
+        self.in_sight(window, row)
+
+    def test_a_double_click_gets_both_clicks_on_the_row(self):
+        window, row = self.low()
+        self.addCleanup(setattr, main_window, 'open_path', main_window.open_path)
+        main_window.open_path = lambda path: True       # nothing is really opened
+        done = []
+        window.view.doubleClicked.connect(lambda index: done.append(index.row()))
+        spot = self.at(window, row)
+        self.mouse(QTest.mouseClick, window, spot)
+        self.mouse(QTest.mouseDClick, window, spot)
+        run(app.doubleClickInterval() + 100)
+        self.assertEqual(done, [row])
+        self.assertTrue(window.details.isHidden())
+
+    def test_a_slow_click_chooses_one_row(self):
+        window, row = self.low()
+        spot = self.at(window, row)
+        self.mouse(QTest.mousePress, window, spot)
+        run(app.doubleClickInterval() + 100)
+        self.assertTrue(window.details.isHidden(), 'the button is still down')
+        QTest.mouseMove(window.windowHandle(), spot + QPoint(1, 0))
+        self.mouse(QTest.mouseRelease, window, spot)
+        run(app.doubleClickInterval() + 100)
+        self.assertEqual(self.rows(window), [row])
+        self.assertFalse(window.details.isHidden())
+
+    def test_a_shift_click_after_a_click_chooses_the_rows_between(self):
+        window, row = self.low()
+        second = self.at(window, row)
+        self.mouse(QTest.mouseClick, window, self.at(window, row - 3))
+        run(20)
+        self.mouse(QTest.mouseClick, window, second, Qt.ShiftModifier)
+        run(app.doubleClickInterval() + 100)
+        self.assertEqual(self.rows(window), list(range(row - 3, row + 1)))
+        self.assertFalse(window.details.isHidden())
+
+    def test_a_drag_chooses_what_it_crosses_and_opens_nothing(self):
+        window, row = self.low()
+        end = self.at(window, row)
+        self.mouse(QTest.mousePress, window, self.at(window, row - 3))
+        QTest.mouseMove(window.windowHandle(), end)
+        run(20)
+        self.mouse(QTest.mouseRelease, window, end)
+        run(app.doubleClickInterval() + 100)
+        self.assertEqual(self.rows(window), list(range(row - 3, row + 1)))
+        self.assertTrue(window.details.isHidden())
+
+    def test_emptying_the_choice_by_mouse_hides_them_and_the_rows_stay(self):
+        window = self.make(count=40)
+        self.mouse(QTest.mouseClick, window, self.at(window, 2))
+        run(app.doubleClickInterval() + 100)
+        place = self.at(window, 5)
+        self.mouse(QTest.mousePress, window, self.at(window, 2), Qt.ControlModifier)
+        run(20)
+        self.assertEqual(self.at(window, 5), place)
+        self.mouse(QTest.mouseRelease, window, self.at(window, 2), Qt.ControlModifier)
+        run(50)
+        self.assertEqual(self.rows(window), [])
+        self.assertTrue(window.details.isHidden())
+        self.assertEqual(self.at(window, 5), place)
+
+    def test_the_keys_open_them_at_once_with_the_row_in_sight(self):
+        window, row = self.low()
+        window.view.setFocus()
+        window.view.setCurrentIndex(window.view.model().index(row - 1, 0))
+        window.view.clearSelection()
+        run(30)
+        self.assertTrue(window.details.isHidden())
+        QTest.keyClick(window.view, Qt.Key_Down)
+        self.assertFalse(window.details.isHidden())
+        self.in_sight(window, row)
+
+    # ------------------------------------------------ keys, windows that wait, the status bar
+    def test_the_lists_keys_are_not_the_details(self):
+        window = self.make()
+        removed = []
+        window.remove_selected = lambda delete: removed.append(delete)
+        self.choose(window)
+        window.details.setCurrentWidget(window.details.log_view)
+        window.details.log_view.setFocus()
+        run(30)
+        for key, held in ((Qt.Key_Delete, Qt.NoModifier), (Qt.Key_Delete, Qt.ShiftModifier),
+                          (Qt.Key_A, Qt.ControlModifier)):
+            QTest.keyClick(window.details.log_view, key, held)
+        self.assertEqual((removed, len(self.rows(window))), ([], 1))
+        window.view.setFocus()
+        QTest.keyClick(window.view, Qt.Key_Delete)
+        QTest.keyClick(window.view, Qt.Key_Delete, Qt.ShiftModifier)
+        QTest.keyClick(window.view, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual((removed, len(self.rows(window))), ([False, True], 3))
+
+    def test_the_lists_keys_work_wherever_else_the_keyboard_is(self):
+        window = self.make()
+        removed = []
+        window.remove_selected = lambda delete: removed.append(delete)
+        QTest.keyClick(app.focusWidget() or window, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(len(self.rows(window)), 3)
+        window.sidebar.setFocus()
+        run(30)
+        QTest.keyClick(window.sidebar, Qt.Key_Delete)
+        self.assertEqual(removed, [False])
+
+    def test_a_key_held_does_not_stop_the_details_opening(self):
+        window, row = self.low()
+        self.mouse(QTest.mouseClick, window, self.at(window, row))
+        run(20)
+        QTest.keyClick(window.view, Qt.Key_Control)
+        run(app.doubleClickInterval() + 150)
+        self.assertFalse(window.details.isHidden())
+
+    def test_no_outline_on_a_row_nobody_went_to(self):
+        window = self.make()
+        view = window.view
+        view.setFocus(Qt.OtherFocusReason)
+        view.selectionModel().setCurrentIndex(view.model().index(0, 0), QItemSelectionModel.NoUpdate)
+        view.grab()
+        self.assertEqual(view._keys, -1)
+        QTest.keyClick(view, Qt.Key_Down, Qt.ControlModifier)
+        view.grab()
+        self.assertEqual(view._keys, view.currentIndex().row())
+
+    def test_links_waiting_behind_a_magnet_that_has_gone_still_open(self):
+        window = self.make()
+        opened = []
+        window._add_window = lambda **kwargs: opened.append(kwargs)
+        window._pending_magnets.append('gone')
+        window._waiting_adds.append({'text': 'https://example.com/x'})
+        window._next_window()
+        self.assertEqual(opened, [{'text': 'https://example.com/x'}])
+
+    def test_no_torrent_window_once_closing(self):
+        window = self.make()
+        window._pending_magnets.append('t0')
+        window._closing = True
+        window._drain_magnets()
+        self.assertEqual(window._pending_magnets, ['t0'])
+
+    def test_engine_stopped_waits_for_a_status_message(self):
+        window = self.make()
+        self.engine.running = False
+        window.statusBar().showMessage('Added 1 download')
+        window._refresh_status()
+        self.assertFalse(window.engine_label.isVisible())
+        window.statusBar().clearMessage()
+        window._refresh_status()
+        self.assertTrue(window.engine_label.isVisible())
+
+    def test_the_details_say_dates_and_counts_as_the_list_does_and_shorten_long_links(self):
+        window = self.make()
+        task = self.engine.store.get('t0')
+        task.source = 'https://example.com/' + 'a-long-part/' * 40 + 'file.zip'
+        task.added_at, task.connections = 1_700_000_000, 1
+        window.resize(100, 100)
+        self.choose(window, window.view.model().rowCount() - 1)
+        fields = window.details._fields
+        source = fields['Source']
+        self.assertIn('…', source.shortened())
+        self.assertTrue(source.shortened().endswith('.zip'), 'shortened in the middle')
+        self.assertEqual((source.text(), source.toolTip()), (task.source, task.source))
+        self.assertEqual(fields['Added'].text(), '14 Nov 2023')
+        self.assertEqual(fields['Peers'].text(), '1 connection')
 
 
 if __name__ == '__main__':
